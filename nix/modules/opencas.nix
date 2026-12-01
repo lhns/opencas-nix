@@ -78,6 +78,43 @@ let
           written as `flush_skip=yes` and applied on every cache start, load and switch.
         '';
       };
+      cleaningAlru = lib.mkOption {
+        type = lib.types.nullOr (
+          lib.types.submodule {
+            options = lib.genAttrs
+              [
+                "wakeUp"
+                "stalenessTime"
+                "flushMaxBuffers"
+                "activityThreshold"
+                "dirtyRatioThreshold"
+                "dirtyRatioInertia"
+              ]
+              (
+                _:
+                lib.mkOption {
+                  type = lib.types.nullOr lib.types.ints.unsigned;
+                  default = null;
+                  description = "null leaves the value as it is.";
+                }
+              );
+          }
+        );
+        default = null;
+        example = {
+          wakeUp = 5;
+          stalenessTime = 3600;
+          flushMaxBuffers = 500;
+          activityThreshold = 4000;
+        };
+        description = ''
+          ALRU cleaning parameters (`casadm --set-param --name cleaning-alru`: `--wake-up` [s],
+          `--staleness-time` [s], `--flush-max-buffers`, `--activity-threshold` [ms],
+          `--dirty-ratio-threshold` [%], `--dirty-ratio-inertia` [MiB]). They are not kept across a
+          cache load, so `opencas-apply.service` sets them after every boot and switch, after the
+          cleaning policy. Requires `extraFlags.cleaning_policy = "alru"`.
+        '';
+      };
       extraFlags = lib.mkOption {
         type = lib.types.attrsOf lib.types.str;
         default = { };
@@ -230,26 +267,127 @@ let
 
   # Re-applies the settings that are not part of the cache metadata, or that may have changed in
   # opencas.conf, to caches that are already running: IO classes, cleaning and promotion policy and
-  # the flush-skip switch. Never starts, stops or formats anything and skips caches that are not up.
+  # the flush-skip switch. A cache whose IO class file would take a class out of write-back while
+  # the cache is dirty keeps its classes (the unit fails). Never starts, stops or formats anything and skips caches that are not up.
+  casadmOptionNames = {
+    wakeUp = "wake_up";
+    stalenessTime = "staleness_time";
+    flushMaxBuffers = "flush_max_buffers";
+    activityThreshold = "activity_threshold";
+    dirtyRatioThreshold = "dirty_ratio_threshold";
+    dirtyRatioInertia = "dirty_ratio_inertia";
+  };
+
+  alruParams = pkgs.writeText "opencas-alru.json" (
+    builtins.toJSON (
+      lib.mapAttrs (
+        _: c:
+        lib.mapAttrs' (k: v: lib.nameValuePair casadmOptionNames.${k} v) (
+          lib.filterAttrs (_: v: v != null) c.cleaningAlru
+        )
+      ) (lib.filterAttrs (_: c: c.cleaningAlru != null) cfg.caches)
+    )
+  );
+
   applyScript = pkgs.writeScript "opencas-apply" ''
     #!${pkgs.python3}/bin/python3
     import sys
     sys.path.insert(0, "${cfg.package}/lib/opencas")
     import opencas
 
+    import json
+
+    ALRU = json.load(open("${alruParams}"))
+    casadm = opencas.casadm
+
+
+    def csv_rows(out):
+        return [line.split(",") for line in out.strip().splitlines()]
+
+
+    def live_cache_mode(cache_id):
+        out = casadm.list_caches().stdout
+        for row in csv_rows(out):
+            if row[0] == "cache" and int(row[1]) == cache_id:
+                return row[4].rstrip("*")
+        raise Exception(f"cache {cache_id} not listed")
+
+
+    def dirty_blocks(cache_id):
+        out = casadm.run_cmd([casadm.casadm_path, "--stats", "--cache-id", str(cache_id),
+                              "--filter", "usage", "--output-format", "csv"]).stdout
+        header, values = csv_rows(out)[:2]
+        idx = next(i for i, h in enumerate(header) if h.lower().startswith("dirty [") and "block" in h.lower())
+        return int(values[idx])
+
+
+    def live_class_modes(cache_id):
+        out = casadm.run_cmd([casadm.casadm_path, "--io-class", "--list", "--cache-id", str(cache_id),
+                              "--output-format", "csv"]).stdout
+        rows = csv_rows(out)
+        has_mode = rows[0][-1].strip().lower() == "cache mode"
+        return {int(r[0]): (r[-1].strip() if has_mode and len(r) > 4 else "") for r in rows[1:]}
+
+
+    def new_class_modes(path):
+        lines = open(path).read().strip().splitlines()
+        has_mode = lines[0].split(",")[-1].strip().lower() == "cache mode"
+        modes = {}
+        for line in lines[1:]:
+            r = line.split(",")
+            modes[int(r[0])] = r[4].strip() if has_mode and len(r) > 4 else ""
+        return modes
+
+
+    def leaving_wb(cache):
+        """Classes that write back now and would not after loading the new CSV."""
+        path = cache.params.get("ioclass_file")
+        if path is None:
+            return []
+        cache_mode = live_cache_mode(cache.cache_id)
+        old = live_class_modes(cache.cache_id)
+        new = new_class_modes(path)
+        inherit = ("", "-")
+
+        def effective(mode):
+            return cache_mode if mode in inherit else mode
+
+        fallback = effective(new.get(0, ""))
+        return [i for i, m in sorted(old.items())
+                if effective(m) == "wb" and effective(new.get(i, fallback)) != "wb"]
+
+
     opencas.wait_for_cas_ctrl()
     config = opencas.cas_config.from_file(opencas.cas_config.default_location, allow_incomplete=True)
     failed = False
     for cache in config.caches.values():
+        cid = cache.cache_id
         if not opencas.is_cache_started(cache):
-            print(f"opencas-apply: cache {cache.cache_id} is not running, skipped")
+            print(f"opencas-apply: cache {cid} is not running, skipped")
             continue
         try:
-            opencas.configure_cache(cache)
+            load_classes = True
+            leaving = leaving_wb(cache)
+            if leaving and dirty_blocks(cid) > 0:
+                print(f"opencas-apply: ERROR: cache {cid}: IO class(es) {leaving} would leave write-back "
+                      f"while the cache holds dirty data; the IO class file was not loaded. "
+                      f"Flush first (casadm -F -i {cid}), then switch again.", file=sys.stderr)
+                failed = True
+                load_classes = False
+            # The policy first: changing it resets the ALRU parameters to their defaults (setting
+            # the policy that is already active is a no-op), so the parameters come after it.
+            if "cleaning_policy" in cache.params:
+                casadm.set_param("cleaning", cache_id=cid, policy=cache.params["cleaning_policy"])
+            for name, value in ALRU.get(str(cid), {}).items():
+                casadm.set_param("cleaning-alru", cache_id=cid, **{name: value})
+            if "promotion_policy" in cache.params:
+                casadm.set_param("promotion", cache_id=cid, policy=cache.params["promotion_policy"])
+            if load_classes and "ioclass_file" in cache.params:
+                casadm.io_class_load_config(cache_id=cid, ioclass_file=cache.params["ioclass_file"])
             flush_skip = "yes" if cache.params.get("flush_skip") == "yes" else "no"
-            opencas.casadm.set_param("flush-skip", cache_id=cache.cache_id, enabled=flush_skip)
-        except opencas.casadm.CasadmError as e:
-            print(f"opencas-apply: ERROR: cache {cache.cache_id}: {e.result.stderr}", file=sys.stderr)
+            casadm.set_param("flush-skip", cache_id=cid, enabled=flush_skip)
+        except casadm.CasadmError as e:
+            print(f"opencas-apply: ERROR: cache {cid}: {e.result.stderr}", file=sys.stderr)
             failed = True
     sys.exit(1 if failed else 0)
   '';
@@ -344,6 +482,8 @@ in
         Run `opencas-apply.service` after boot and on every `nixos-rebuild switch` that changes the
         Open CAS configuration. It re-applies IO classes, cleaning and promotion policy and the
         flush-skip switch to running caches (`casadm --io-class --load-config`, `--set-param`).
+        A cache that would leave write-back through the new IO classes while dirty keeps its
+        classes and the unit fails. 
         It never starts, stops, formats or detaches a cache, and does not change the cache mode,
         cache line size or cores of a running cache.
       '';
@@ -381,6 +521,10 @@ in
         '';
       }
     ]
+    ++ lib.mapAttrsToList (id: c: {
+      assertion = c.cleaningAlru == null || (c.extraFlags.cleaning_policy or null) == "alru";
+      message = "services.opencas.caches.${id}: cleaningAlru needs extraFlags.cleaning_policy = \"alru\"";
+    }) cfg.caches
     ++ lib.mapAttrsToList (id: c: {
       assertion = !(c.extraFlags ? flush_skip);
       message = "services.opencas.caches.${id}: use the flushSkip option instead of extraFlags.flush_skip";

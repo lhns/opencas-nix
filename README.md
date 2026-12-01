@@ -47,7 +47,7 @@ Originally part of [lhns/ceph-nix](https://github.com/lhns/ceph-nix), which now 
 
 ## The module
 
-`services.opencas.caches` maps a cache id to `device`, `mode`, `cacheLineSize`, `flushSkip`, `extraFlags`, `ioClasses`
+`services.opencas.caches` maps a cache id to `device`, `mode`, `cacheLineSize`, `flushSkip`, `cleaningAlru`, `extraFlags`, `ioClasses`
 and `cores`. LVM is taught about `/dev/cas*` devices and the raw devices are hidden from it, and a shutdown with active
 LVs on a cas device does not leave the cache dirty. `initializeBlankCaches` creates a cache once on a device without any
 signature (a marker in `/var/lib/opencas` prevents ever formatting it again); without it, create the cache once with
@@ -79,6 +79,13 @@ running cache:
   classes, cleaning and promotion policy and the flush-skip switch to caches that are running (`casadm --io-class
   --load-config`, `--set-param`), and skips caches that are not up. It runs after `open-cas.service` at boot as well,
   since loading a cache does not re-read the CSV.
+  Write-back guard: if the new CSV takes a class out of `wb` (an explicit mode, or the cache mode it inherits) while the
+  cache has dirty data, that cache's CSV is not loaded, `opencas-apply` logs "Flush first (casadm -F -i <id>), then switch
+  again" and fails (other caches and settings are still applied). Flush, then switch again or restart the unit.
+- `cleaningAlru` (per cache, needs `extraFlags.cleaning_policy = "alru"`) sets the ALRU parameters
+  (`--set-param --name cleaning-alru`) after every boot and switch, because a cache load does not keep them. They are set
+  after the policy: OCF resets the parameters to their defaults when the policy changes, and setting the policy that is
+  already active is a no-op.
 - Not applied to a running cache: `mode`, `cacheLineSize`, the core list and new caches. Change the mode by hand
   (`casadm --set-cache-mode`, which flushes for write-back to write-through) and plan a reboot for the rest. A new
   userspace package or kernel module also needs a reboot; a casadm of another version than the loaded module may not work.
