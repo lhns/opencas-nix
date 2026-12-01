@@ -16,9 +16,29 @@
         "type": "github"
       }
     },
+    "open-cas-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796067066,
+        "narHash": "sha256-Mo+VHyw6FRLAJKTMXuhusy3V75+cWvg3cNAaB6WYnEE=",
+        "ref": "refs/tags/v26.03.3+mode.6",
+        "rev": "a993eaa00447e658d35bb2186e9f5c8ba757b60d",
+        "revCount": 2848,
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/lhns/open-cas-linux"
+      },
+      "original": {
+        "ref": "refs/tags/v26.03.3+mode.6",
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/lhns/open-cas-linux"
+      }
+    },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "open-cas-src": "open-cas-src"
       }
     }
   },
