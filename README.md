@@ -81,7 +81,7 @@ running cache:
   since loading a cache does not re-read the CSV.
 - Not applied to a running cache: `mode`, `cacheLineSize`, the core list and new caches. Change the mode by hand
   (`casadm --set-cache-mode`, which flushes for write-back to write-through) and plan a reboot for the rest. A new
-  userspace package or kernel module also needs a reboot; casadm refuses a kernel module of another version.
+  userspace package or kernel module also needs a reboot; a casadm of another version than the loaded module may not work.
 
 The VM test switches to a specialisation with other IO class modes and flush skipping off and back, and asserts that
 the cache row and the invocation ids of the Open CAS units are unchanged, the dirty block count is unchanged, the data
