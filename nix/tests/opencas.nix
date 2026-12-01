@@ -179,8 +179,8 @@ pkgs.testers.runNixOSTest {
         assert io_class_modes()["10"] == "wb", io_class_modes()
         assert dirty_blocks() == dirty, (dirty, dirty_blocks())
         machine.succeed("systemctl is-failed opencas-apply.service")
-        log = machine.succeed("journalctl -u opencas-apply.service --no-pager")
-        assert "cache 1" in log and "[10]" in log and "Flush first (casadm -F -i 1), then switch again" in log, log
+        journal = machine.succeed("journalctl -u opencas-apply.service --no-pager")
+        assert "cache 1" in journal and "[10]" in journal and "Flush first (casadm -F -i 1), then switch again" in journal, journal
         # the rest of the config is still applied
         machine.succeed("casadm --get-param --name flush-skip --cache-id 1 --output-format csv | grep -iE ',yes$'")
         sum_ = machine.succeed("dd if=/dev/cas1-1 bs=1M skip=128 count=32 iflag=direct | md5sum | cut -d' ' -f1").strip()
