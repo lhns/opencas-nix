@@ -1,12 +1,13 @@
 # Boots a VM with one Open CAS cache (write-back, two IO classes with their own cache modes),
-# writes through the cached core, reboots and checks the data and the cache come back.
+# writes through the cached core, reboots and checks the data and the cache come back. A switch to a
+# configuration with other IO class modes must leave the running cache, its dirty data and units alone.
 { pkgs, self }:
 
 pkgs.testers.runNixOSTest {
   name = "opencas";
   node.pkgsReadOnly = false; # the module adds the overlay itself
   nodes.machine =
-    { ... }:
+    { lib, ... }:
     {
       imports = [ self.nixosModules.opencas ];
       virtualisation.memorySize = 2048;
@@ -29,6 +30,15 @@ pkgs.testers.runNixOSTest {
         caches."1" = {
           device = "/dev/disk/by-id/virtio-OCCACHE";
           mode = "wb";
+          flushSkip = true;
+          extraFlags.cleaning_policy = "alru";
+          # non-default values; the staleness time of an hour keeps dirty data in place for the test
+          cleaningAlru = {
+            wakeUp = 7;
+            stalenessTime = 3600;
+            flushMaxBuffers = 55;
+            activityThreshold = 4000;
+          };
           cores = [ "/dev/disk/by-id/virtio-OCCORE" ];
           ioClasses = [
             {
@@ -46,11 +56,42 @@ pkgs.testers.runNixOSTest {
           ];
         };
       };
+      # Same cache, but class 10 writes back and flush skipping is off.
+      specialisation.changed.configuration = {
+        services.opencas.caches."1" = {
+          flushSkip = lib.mkForce false;
+          ioClasses = lib.mkForce [
+            {
+              id = 1;
+              name = "metadata&done";
+              priority = 0;
+              cacheMode = "wb";
+            }
+            {
+              id = 10;
+              name = "core_id:eq:1&done";
+              priority = 5;
+              cacheMode = "wb";
+            }
+          ];
+        };
+      };
     };
 
   testScript = ''
     machine.wait_for_unit("multi-user.target")
     machine.wait_for_unit("open-cas.service")
+    machine.wait_for_unit("opencas-apply.service")
+
+    def alru_params():
+        out = machine.succeed("casadm --get-param --name cleaning-alru --cache-id 1 --output-format csv")
+        return dict(l.split(",", 1) for l in out.strip().splitlines())
+
+    def check_alru():
+        got = alru_params()
+        want = {"Wake up time [s]": "7", "Stale buffer time [s]": "3600",
+                "Flush max buffers": "55", "Activity threshold [ms]": "4000"}
+        assert all(got.get(k) == v for k, v in want.items()), got
 
     with subtest("cache is created from the config"):
         out = machine.succeed("casadm -L")
@@ -60,9 +101,11 @@ pkgs.testers.runNixOSTest {
         machine.succeed("grep -q cas_cache /proc/modules")
 
     with subtest("effective per-core cache mode"):
-        # cache row: wb with the * marker for per-class overrides; core 1 is overridden to wt
+        # cache row: wb with the * marker for per-class overrides. casadm evaluates only core_id and
+        # done; the `metadata` class could win for a core, so the core shows the cache-wide mode
+        # (the kernel still applies wt for core_id:eq:1, see the IO class list below).
         machine.succeed("casadm -L -o csv | grep -E '^cache,1,.*,wb\*'")
-        machine.succeed("casadm -L -o csv | grep -E '^core,1,.*,Active,wt\*'")
+        machine.succeed("casadm -L -o csv | grep -E '^core,1,.*,Active,wb\*'")
 
     with subtest("IO class CSV has the mode column"):
         csv = machine.succeed("casadm --io-class --list --cache-id 1 --output-format csv")
@@ -91,11 +134,77 @@ pkgs.testers.runNixOSTest {
         machine.succeed("cmp -n 67108864 /tmp/ref /dev/cas1-1")
         machine.succeed("md5sum /tmp/ref | cut -d' ' -f1 > /var/tmp/ref.md5")
 
+    with subtest("ALRU parameters are applied after the policy"):
+        check_alru()
+
+    with subtest("flush skipping is applied from the config"):
+        machine.succeed("grep -F 'flush_skip=yes' /etc/opencas/opencas.conf")
+        machine.succeed("casadm --get-param --name flush-skip --cache-id 1 --output-format csv | grep -iE ',yes$'")
+
+    def cache_invariants():
+        invocations = machine.succeed("systemctl show -p InvocationID open-cas.service opencas-init.service")
+        row = machine.succeed("casadm -L -o csv | grep -E '^cache,1,'").strip()
+        return invocations, row
+
+    def dirty_blocks():
+        lines = machine.succeed("casadm -P -i 1 -f usage -o csv").strip().splitlines()
+        idx = next(i for i, h in enumerate(lines[0].lower().split(",")) if h.startswith("dirty [") and "block" in h)
+        return int(lines[1].split(",")[idx])
+
+    def io_class_modes():
+        csv = machine.succeed("casadm --io-class --list --cache-id 1 --output-format csv")
+        lines = csv.strip().splitlines()
+        return {l.split(",")[0]: l.split(",")[-1] for l in lines[1:]}
+
+    with subtest("switch to changed options keeps the cache and applies the new ones"):
+        pinned = cache_invariants()
+        out = machine.succeed("/run/current-system/specialisation/changed/bin/switch-to-configuration test 2>&1")
+        print(out)
+        assert cache_invariants() == pinned, "switch restarted a unit or changed the cache"
+        assert io_class_modes()["10"] == "wb", io_class_modes()
+        machine.succeed("casadm --get-param --name flush-skip --cache-id 1 --output-format csv | grep -iE ',no$'")
+        machine.fail("grep -F flush_skip /etc/opencas/opencas.conf")
+
+    with subtest("a switch never takes a dirty cache out of write-back"):
+        # class 10 writes back now, so this stays dirty on the cache (ALRU staleness one hour)
+        machine.succeed("dd if=/dev/urandom of=/tmp/dirty bs=1M count=32")
+        machine.succeed("dd if=/tmp/dirty of=/dev/cas1-1 bs=1M seek=128 oflag=direct conv=fsync")
+        dirty = dirty_blocks()
+        assert dirty > 0, "no dirty data to protect"
+        pinned = cache_invariants()
+        # the booted configuration has class 10 as wt: the switch must refuse to load that
+        status, out = machine.execute("/run/booted-system/bin/switch-to-configuration test 2>&1")
+        print(status, out)
+        assert cache_invariants() == pinned, "switch restarted a unit or changed the cache"
+        assert io_class_modes()["10"] == "wb", io_class_modes()
+        assert dirty_blocks() == dirty, (dirty, dirty_blocks())
+        machine.succeed("systemctl is-failed opencas-apply.service")
+        journal = machine.succeed("journalctl -u opencas-apply.service --no-pager")
+        assert "cache 1" in journal and "[10]" in journal and "Flush first (casadm -F -i 1), then switch again" in journal, journal
+        # the rest of the config is still applied
+        machine.succeed("casadm --get-param --name flush-skip --cache-id 1 --output-format csv | grep -iE ',yes$'")
+        sum_ = machine.succeed("dd if=/dev/cas1-1 bs=1M skip=128 count=32 iflag=direct | md5sum | cut -d' ' -f1").strip()
+        assert sum_ == machine.succeed("md5sum < /tmp/dirty | cut -d' ' -f1").strip()
+
+    with subtest("after a flush the switch applies the class mode"):
+        machine.succeed("casadm -F -i 1")
+        assert dirty_blocks() == 0, dirty_blocks()
+        status, out = machine.execute("/run/booted-system/bin/switch-to-configuration test 2>&1")
+        print(status, out)
+        machine.wait_until_succeeds("systemctl is-active opencas-apply.service")
+        assert io_class_modes()["10"] == "wt", io_class_modes()
+        sum_ = machine.succeed("dd if=/dev/cas1-1 bs=1M skip=128 count=32 iflag=direct | md5sum | cut -d' ' -f1").strip()
+        assert sum_ == machine.succeed("md5sum < /tmp/dirty | cut -d' ' -f1").strip()
+
     with subtest("cache and data survive a reboot"):
+        # ALRU values do not survive a load; the live ones are changed to see the boot set them
+        machine.succeed("casadm --set-param --name cleaning-alru --cache-id 1 --wake-up 99")
         machine.shutdown()
         machine.start()
         machine.wait_for_unit("multi-user.target")
         machine.wait_for_unit("open-cas.service")
+        machine.wait_for_unit("opencas-apply.service")
+        check_alru()
         machine.succeed("casadm -L -o csv | grep -E '^cache,1,.*Running'")
         machine.succeed("casadm -L -o csv | grep -E '^core,1,.*Active'")
         sum_ = machine.succeed("head -c 67108864 /dev/cas1-1 | md5sum | cut -d' ' -f1").strip()
