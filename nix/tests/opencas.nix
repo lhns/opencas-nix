@@ -127,8 +127,8 @@ pkgs.testers.runNixOSTest {
         return invocations, row
 
     def dirty_blocks():
-        lines = machine.succeed("casadm -P -i 1 -d usage -o csv").strip().splitlines()
-        idx = [h.lower() for h in lines[0].split(",")].index("dirty [4kib blocks]")
+        lines = machine.succeed("casadm -P -i 1 -f usage -o csv").strip().splitlines()
+        idx = next(i for i, h in enumerate(lines[0].lower().split(",")) if h.startswith("dirty [") and "block" in h)
         return int(lines[1].split(",")[idx])
 
     def io_class_modes():
