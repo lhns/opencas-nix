@@ -2,7 +2,7 @@
 
 [Open CAS](https://github.com/lhns/open-cas-linux) block caching for NixOS: the kernel module, `casadm`/`casctl`, udev
 rules and units, and a NixOS module that generates `/etc/opencas/opencas.conf` from options. It builds the
-[lhns fork](https://github.com/lhns/open-cas-linux), which adds a per-IO-class cache mode, pinned as the
+[lhns fork](https://github.com/lhns/open-cas-linux), which adds a per-IO-class cache mode, flush skipping and bio coalescing (tag `v26.03.3+mode.6`), pinned as the
 `open-cas-src` input. Decisions are in [`docs/adr/`](docs/adr).
 
 Originally part of [lhns/ceph-nix](https://github.com/lhns/ceph-nix), which now consumes it as a flake input.
@@ -12,7 +12,7 @@ Originally part of [lhns/ceph-nix](https://github.com/lhns/ceph-nix), which now 
 - `overlays.default`: `pkgs.open-cas` (userspace) and `open-cas` in every `linuxPackages` set (kernel module).
 - `packages.{open-cas, open-cas-kmod, default}`: userspace and the module for the default kernel.
 - `nixosModules.{opencas, default}`: `services.opencas`; the module adds the overlay itself.
-- `checks`: `opencas` (VM test), `open-cas-kmod-lts` (6.12), `open-cas-kmod-latest` (6.18), `formatting`.
+- `checks`: `opencas` (VM test), `open-cas-kmod-*` (5.10, 5.15, 6.1, 6.6, 6.12, 6.18), `formatting`.
 
 ## Usage
 
@@ -47,15 +47,55 @@ Originally part of [lhns/ceph-nix](https://github.com/lhns/ceph-nix), which now 
 
 ## The module
 
-`services.opencas.caches` maps a cache id to `device`, `mode`, `cacheLineSize`, `extraFlags`, `ioClasses` and `cores`.
-LVM is taught about `/dev/cas*` devices and the raw devices are hidden from it, and a shutdown with active LVs on a
-cas device does not leave the cache dirty. `initializeBlankCaches` creates a cache once on a device without any
+`services.opencas.caches` maps a cache id to `device`, `mode`, `cacheLineSize`, `flushSkip`, `extraFlags`, `ioClasses`
+and `cores`. LVM is taught about `/dev/cas*` devices and the raw devices are hidden from it, and a shutdown with active
+LVs on a cas device does not leave the cache dirty. `initializeBlankCaches` creates a cache once on a device without any
 signature (a marker in `/var/lib/opencas` prevents ever formatting it again); without it, create the cache once with
 `casctl init`. Devices must be `/dev/disk/by-id` or `by-path` links.
 
-The kernel module is built for `boot.kernelPackages` and marked broken for kernels outside what this Open CAS release
-supports (5.10 to 7.0). The VM test is `nix build .#checks.x86_64-linux.opencas` (also part of `nix flake check`; it
-needs KVM).
+- `ioClasses[].cacheMode` writes the fork's 5th CSV column (per-IO-class cache mode); the column is only emitted when a
+  class sets it.
+- `flushSkip = true` writes `flush_skip=yes` into the cache's extra fields. The fork's `opencas.py` applies it
+  (`casadm --set-param --name flush-skip --enabled yes`) after every cache start or load, because the module keeps the
+  switch in RAM only. Bio coalescing and queue plugging are always on and have no option.
+- `shutdownAfter` (default `[ "ceph.target" ]`): units stopped before the caches at shutdown. `open-cas-shutdown.service`
+  runs after them, deactivates every VG that has a PV on a cas device and then `casctl stop`. Add any other consumer of
+  a cas device.
+- `applyOnSwitch` (default true), see below.
+
+### What `nixos-rebuild switch` does
+
+Nix owns `/etc/opencas/opencas.conf` and the IO class CSVs. A switch never stops, formats, initializes or detaches a
+running cache:
+
+- `open-cas.service` (loads caches with metadata and attaches cores, `casctl settle`, at boot), `open-cas-shutdown.service`
+  (`casctl stop`) and `opencas-init.service` carry `restartIfChanged = false`, `stopIfChanged = false` and
+  `X-StopOnRemoval=false`, so switch-to-configuration skips them whatever changed (cache options, package, kernel).
+  `open-cas-shutdown.service` is additionally `X-OnlyManualStart`; only `final.target` runs it.
+- Boot only ever loads (`casctl settle` calls `casadm --start-cache --load`). A cache is initialized
+  (`--start-cache --force`) only by `opencas-init.service` (`initializeBlankCaches`, default off) on a device that is not a
+  cache, has no signature and has no marker in `/var/lib/opencas/initialized`, or manually with `casctl init`.
+- `opencas-apply.service` is restarted by a switch that changes `opencas.conf` or an IO class file. It re-applies IO
+  classes, cleaning and promotion policy and the flush-skip switch to caches that are running (`casadm --io-class
+  --load-config`, `--set-param`), and skips caches that are not up. It runs after `open-cas.service` at boot as well,
+  since loading a cache does not re-read the CSV.
+- Not applied to a running cache: `mode`, `cacheLineSize`, the core list and new caches. Change the mode by hand
+  (`casadm --set-cache-mode`, which flushes for write-back to write-through) and plan a reboot for the rest. A new
+  userspace package or kernel module also needs a reboot; casadm refuses a kernel module of another version.
+
+The VM test switches to a specialisation with other IO class modes and flush skipping off and back, and asserts that
+the cache row and the invocation ids of the Open CAS units are unchanged, the dirty block count is unchanged, the data
+reads back, and the new IO class modes and flush-skip value are applied.
+
+### Kernels
+
+The kernel module is built for `boot.kernelPackages` and an assertion rejects kernels outside what this Open CAS release
+supports (5.10 to 7.0, and nixpkgs does not ship 7.0 on its own, so effectively 5.10 to 6.18). The nixpkgs 26.05 default
+kernel is 6.18, which is in range. CI builds the module for 5.10, 5.15, 6.1, 6.6, 6.12 and 6.18; the VM test runs on the
+default kernel. nixpkgs `linux_latest` (7.3) does not build: `classifier.c` fails to compile on 7.x. The fork's mode
+changes were validated on el9 5.14.0-583/-722 (RHEL kernels) only; nothing from this repo has run on real hardware.
+
+The VM test is `nix build .#checks.x86_64-linux.opencas` (also part of `nix flake check`; it needs KVM).
 
 ## License
 

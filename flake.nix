@@ -54,12 +54,6 @@
         open-cas-kmod-5_15 = ocKernels.linux_5_15.open-cas;
         open-cas-kmod-6_1 = ocKernels.linux_6_1.open-cas;
         open-cas-kmod-6_6 = ocKernels.linux_6_6.open-cas;
-        # PROBE: the newest kernel in nixpkgs, outside the supported range.
-        open-cas-kmod-probe-7_3 = ocKernels.linux_7_3.open-cas.overrideAttrs (o: {
-          meta = o.meta // {
-            broken = false;
-          };
-        });
         formatting =
           pkgs.runCommand "formatting"
             {
