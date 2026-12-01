@@ -84,9 +84,11 @@ pkgs.testers.runNixOSTest {
         machine.succeed("grep -q cas_cache /proc/modules")
 
     with subtest("effective per-core cache mode"):
-        # cache row: wb with the * marker for per-class overrides; core 1 is overridden to wt
+        # cache row: wb with the * marker for per-class overrides. casadm evaluates only core_id and
+        # done; the `metadata` class could win for a core, so the core shows the cache-wide mode
+        # (the kernel still applies wt for core_id:eq:1, see the IO class list below).
         machine.succeed("casadm -L -o csv | grep -E '^cache,1,.*,wb\*'")
-        machine.succeed("casadm -L -o csv | grep -E '^core,1,.*,Active,wt\*'")
+        machine.succeed("casadm -L -o csv | grep -E '^core,1,.*,Active,wb\*'")
 
     with subtest("IO class CSV has the mode column"):
         csv = machine.succeed("casadm --io-class --list --cache-id 1 --output-format csv")
