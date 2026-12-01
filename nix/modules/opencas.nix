@@ -484,7 +484,7 @@ in
         Open CAS configuration. It re-applies IO classes, cleaning and promotion policy and the
         flush-skip switch to running caches (`casadm --io-class --load-config`, `--set-param`).
         A cache that would leave write-back through the new IO classes while dirty keeps its
-        classes and the unit fails. 
+        classes and the unit fails.
         It never starts, stops, formats or detaches a cache, and does not change the cache mode,
         cache line size or cores of a running cache.
       '';
