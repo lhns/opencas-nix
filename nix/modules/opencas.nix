@@ -81,23 +81,24 @@ let
       cleaningAlru = lib.mkOption {
         type = lib.types.nullOr (
           lib.types.submodule {
-            options = lib.genAttrs
-              [
-                "wakeUp"
-                "stalenessTime"
-                "flushMaxBuffers"
-                "activityThreshold"
-                "dirtyRatioThreshold"
-                "dirtyRatioInertia"
-              ]
-              (
-                _:
-                lib.mkOption {
-                  type = lib.types.nullOr lib.types.ints.unsigned;
-                  default = null;
-                  description = "null leaves the value as it is.";
-                }
-              );
+            options =
+              lib.genAttrs
+                [
+                  "wakeUp"
+                  "stalenessTime"
+                  "flushMaxBuffers"
+                  "activityThreshold"
+                  "dirtyRatioThreshold"
+                  "dirtyRatioInertia"
+                ]
+                (
+                  _:
+                  lib.mkOption {
+                    type = lib.types.nullOr lib.types.ints.unsigned;
+                    default = null;
+                    description = "null leaves the value as it is.";
+                  }
+                );
           }
         );
         default = null;
