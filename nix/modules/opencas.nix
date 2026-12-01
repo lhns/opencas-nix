@@ -69,6 +69,15 @@ let
         default = null;
         description = "Cache line size in KiB; null uses the casadm default.";
       };
+      flushSkip = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Skip flushes to cores that received no write since their last flush
+          (`casadm --set-param --name flush-skip`). The switch lives in RAM only, so it is
+          written as `flush_skip=yes` and applied on every cache start, load and switch.
+        '';
+      };
       extraFlags = lib.mkOption {
         type = lib.types.attrsOf lib.types.str;
         default = { };
@@ -143,6 +152,7 @@ let
       flags =
         c.extraFlags
         // lib.optionalAttrs (c.cacheLineSize != null) { cache_line_size = toString c.cacheLineSize; }
+        // lib.optionalAttrs c.flushSkip { flush_skip = "yes"; }
         // lib.optionalAttrs (c.ioClasses != null) { ioclass_file = ioClassFile id; };
       extra = lib.concatStringsSep "," (lib.mapAttrsToList (k: v: "${k}=${v}") flags);
     in
@@ -215,6 +225,32 @@ let
         opencas.configure_cache(cache)
         for core in cache.cores.values():
             opencas.add_core(core, False)
+    sys.exit(1 if failed else 0)
+  '';
+
+  # Re-applies the settings that are not part of the cache metadata, or that may have changed in
+  # opencas.conf, to caches that are already running: IO classes, cleaning and promotion policy and
+  # the flush-skip switch. Never starts, stops or formats anything and skips caches that are not up.
+  applyScript = pkgs.writeScript "opencas-apply" ''
+    #!${pkgs.python3}/bin/python3
+    import sys
+    sys.path.insert(0, "${cfg.package}/lib/opencas")
+    import opencas
+
+    opencas.wait_for_cas_ctrl()
+    config = opencas.cas_config.from_file(opencas.cas_config.default_location, allow_incomplete=True)
+    failed = False
+    for cache in config.caches.values():
+        if not opencas.is_cache_started(cache):
+            print(f"opencas-apply: cache {cache.cache_id} is not running, skipped")
+            continue
+        try:
+            opencas.configure_cache(cache)
+            flush_skip = "yes" if cache.params.get("flush_skip") == "yes" else "no"
+            opencas.casadm.set_param("flush-skip", cache_id=cache.cache_id, enabled=flush_skip)
+        except opencas.casadm.CasadmError as e:
+            print(f"opencas-apply: ERROR: cache {cache.cache_id}: {e.result.stderr}", file=sys.stderr)
+            failed = True
     sys.exit(1 if failed else 0)
   '';
 
@@ -301,6 +337,32 @@ in
       '';
     };
 
+    applyOnSwitch = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Run `opencas-apply.service` after boot and on every `nixos-rebuild switch` that changes the
+        Open CAS configuration. It re-applies IO classes, cleaning and promotion policy and the
+        flush-skip switch to running caches (`casadm --io-class --load-config`, `--set-param`).
+        It never starts, stops, formats or detaches a cache, and does not change the cache mode,
+        cache line size or cores of a running cache.
+      '';
+    };
+
+    shutdownAfter = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ "ceph.target" ];
+      example = [
+        "ceph.target"
+        "libvirtd.service"
+      ];
+      description = ''
+        Units that are stopped before the caches are stopped at shutdown (`After=` of
+        open-cas-shutdown.service, which also deactivates every VG on a cas device first). Add
+        everything that keeps a cas device open. Units that are not installed are ignored.
+      '';
+    };
+
     settleTimeout = lib.mkOption {
       type = lib.types.ints.positive;
       default = 1780;
@@ -309,6 +371,21 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = !(cfg.kernelPackage.meta.broken or false);
+        message = ''
+          services.opencas.kernelPackage (Open CAS kernel module for Linux ${config.boot.kernelPackages.kernel.version})
+          is outside the supported kernel range (5.10 to 7.0). Set boot.kernelPackages to a kernel in that
+          range, e.g. pkgs.linuxKernel.packages.linux_6_18.
+        '';
+      }
+    ]
+    ++ lib.mapAttrsToList (id: c: {
+      assertion = !(c.extraFlags ? flush_skip);
+      message = "services.opencas.caches.${id}: use the flushSkip option instead of extraFlags.flush_skip";
+    }) cfg.caches;
+
     boot.extraModulePackages = [ cfg.kernelPackage ];
     boot.kernelModules = [ "cas_cache" ];
 
@@ -340,6 +417,11 @@ in
         "local-fs-pre.target"
       ];
       after = [ "systemd-modules-load.service" ];
+      # A switch must never touch the running caches: no restart, no stop (also not when the
+      # unit is removed). It only loads caches that hold metadata, at boot.
+      restartIfChanged = false;
+      stopIfChanged = false;
+      unitConfig."X-StopOnRemoval" = false;
       serviceConfig.ExecStartPre = "-${releaseRawDevices}";
       serviceConfig.ExecStart = [
         ""
@@ -353,8 +435,31 @@ in
     systemd.services.open-cas-shutdown = {
       overrideStrategy = "asDropinIfExists";
       wantedBy = [ "final.target" ];
-      after = [ "ceph.target" ];
+      after = cfg.shutdownAfter;
+      # Runs `casctl stop`; only ever started by final.target, never by a switch.
+      restartIfChanged = false;
+      stopIfChanged = false;
+      unitConfig."X-StopOnRemoval" = false;
+      unitConfig."X-OnlyManualStart" = true;
       serviceConfig.ExecStartPre = "-${deactivateCasVgs}";
+    };
+
+    systemd.services.opencas-apply = lib.mkIf cfg.applyOnSwitch {
+      description = "Apply the Open CAS runtime settings to running caches";
+      unitConfig.DefaultDependencies = false;
+      after = [ "open-cas.service" ];
+      wantedBy = [ "multi-user.target" ];
+      restartTriggers = [
+        config.environment.etc."opencas/opencas.conf".source
+      ]
+      ++ lib.mapAttrsToList (id: _: config.environment.etc."opencas/ioclass-config-${id}.csv".source) (
+        lib.filterAttrs (_: c: c.ioClasses != null) cfg.caches
+      );
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = applyScript;
+      };
     };
 
     systemd.services.opencas-init = lib.mkIf cfg.initializeBlankCaches {
@@ -366,6 +471,10 @@ in
       ];
       before = [ "open-cas.service" ];
       wantedBy = [ "open-cas.service" ];
+      # Formats only at boot (or when first introduced): a changed script never re-runs it.
+      restartIfChanged = false;
+      stopIfChanged = false;
+      unitConfig."X-StopOnRemoval" = false;
       path = [
         cfg.package
         pkgs.util-linux

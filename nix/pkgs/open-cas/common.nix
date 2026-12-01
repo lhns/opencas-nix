@@ -1,6 +1,6 @@
 # Shared by userspace.nix and kmod.nix.
 {
-  version = "26.03.3+mode.2";
+  version = "26.03.3+mode.6";
 
   # tools/cas_version_gen.sh needs a git checkout or this file; the Nix source has no .git.
   # Format: "%02d.%02d.%01d.%04d.%s" of main, major, minor, merge count, release type.

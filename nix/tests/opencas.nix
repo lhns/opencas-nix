@@ -1,12 +1,13 @@
 # Boots a VM with one Open CAS cache (write-back, two IO classes with their own cache modes),
-# writes through the cached core, reboots and checks the data and the cache come back.
+# writes through the cached core, reboots and checks the data and the cache come back. A switch to a
+# configuration with other IO class modes must leave the running cache, its dirty data and units alone.
 { pkgs, self }:
 
 pkgs.testers.runNixOSTest {
   name = "opencas";
   node.pkgsReadOnly = false; # the module adds the overlay itself
   nodes.machine =
-    { ... }:
+    { lib, ... }:
     {
       imports = [ self.nixosModules.opencas ];
       virtualisation.memorySize = 2048;
@@ -29,6 +30,9 @@ pkgs.testers.runNixOSTest {
         caches."1" = {
           device = "/dev/disk/by-id/virtio-OCCACHE";
           mode = "wb";
+          flushSkip = true;
+          # keeps dirty data in place so a switch can be checked against it
+          extraFlags.cleaning_policy = "nop";
           cores = [ "/dev/disk/by-id/virtio-OCCORE" ];
           ioClasses = [
             {
@@ -42,6 +46,26 @@ pkgs.testers.runNixOSTest {
               name = "core_id:eq:1&done";
               priority = 5;
               cacheMode = "wt";
+            }
+          ];
+        };
+      };
+      # Same cache, but class 10 writes back and flush skipping is off.
+      specialisation.changed.configuration = {
+        services.opencas.caches."1" = {
+          flushSkip = lib.mkForce false;
+          ioClasses = lib.mkForce [
+            {
+              id = 1;
+              name = "metadata&done";
+              priority = 0;
+              cacheMode = "wb";
+            }
+            {
+              id = 10;
+              name = "core_id:eq:1&done";
+              priority = 5;
+              cacheMode = "wb";
             }
           ];
         };
@@ -90,6 +114,50 @@ pkgs.testers.runNixOSTest {
         assert before != after, "stats did not change"
         machine.succeed("cmp -n 67108864 /tmp/ref /dev/cas1-1")
         machine.succeed("md5sum /tmp/ref | cut -d' ' -f1 > /var/tmp/ref.md5")
+
+    with subtest("flush skipping is applied from the config"):
+        machine.succeed("grep -F 'flush_skip=yes' /etc/opencas/opencas.conf")
+        machine.succeed("casadm --get-param --name flush-skip --cache-id 1 --output-format csv | grep -iE ',yes$'")
+
+    def cache_invariants():
+        invocations = machine.succeed("systemctl show -p InvocationID open-cas.service opencas-init.service")
+        row = machine.succeed("casadm -L -o csv | grep -E '^cache,1,'").strip()
+        return invocations, row
+
+    def dirty_blocks():
+        lines = machine.succeed("casadm -P -i 1 -d usage -o csv").strip().splitlines()
+        idx = [h.lower() for h in lines[0].split(",")].index("dirty [4kib blocks]")
+        return int(lines[1].split(",")[idx])
+
+    def io_class_modes():
+        csv = machine.succeed("casadm --io-class --list --cache-id 1 --output-format csv")
+        lines = csv.strip().splitlines()
+        return {l.split(",")[0]: l.split(",")[-1] for l in lines[1:]}
+
+    with subtest("switch to changed options keeps the cache and applies the new ones"):
+        pinned = cache_invariants()
+        out = machine.succeed("/run/current-system/specialisation/changed/bin/switch-to-configuration test 2>&1")
+        print(out)
+        assert cache_invariants() == pinned, "switch restarted a unit or changed the cache"
+        assert io_class_modes()["10"] == "wb", io_class_modes()
+        machine.succeed("casadm --get-param --name flush-skip --cache-id 1 --output-format csv | grep -iE ',no$'")
+        machine.fail("grep -F flush_skip /etc/opencas/opencas.conf")
+
+    with subtest("dirty data survives a switch back"):
+        # class 10 writes back now, so this stays dirty on the cache (cleaning policy nop)
+        machine.succeed("dd if=/dev/urandom of=/tmp/dirty bs=1M count=32")
+        machine.succeed("dd if=/tmp/dirty of=/dev/cas1-1 bs=1M seek=128 oflag=direct conv=fsync")
+        dirty = dirty_blocks()
+        assert dirty > 0, "no dirty data to protect"
+        pinned = cache_invariants()
+        out = machine.succeed("/run/booted-system/bin/switch-to-configuration test 2>&1")
+        print(out)
+        assert cache_invariants() == pinned, "switch restarted a unit or changed the cache"
+        assert dirty_blocks() == dirty, (dirty, dirty_blocks())
+        assert io_class_modes()["10"] == "wt", io_class_modes()
+        machine.succeed("casadm --get-param --name flush-skip --cache-id 1 --output-format csv | grep -iE ',yes$'")
+        sum_ = machine.succeed("dd if=/dev/cas1-1 bs=1M skip=128 count=32 iflag=direct | md5sum | cut -d' ' -f1").strip()
+        assert sum_ == machine.succeed("md5sum < /tmp/dirty | cut -d' ' -f1").strip()
 
     with subtest("cache and data survive a reboot"):
         machine.shutdown()
