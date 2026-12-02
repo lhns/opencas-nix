@@ -7,7 +7,7 @@
 
   # The fork adds a per-IO-class cache mode, flush skipping and bio coalescing; OCF is a submodule.
   inputs.open-cas-src = {
-    url = "git+https://github.com/lhns/open-cas-linux?ref=fix/kernel-7-classifier&submodules=1";
+    url = "git+https://github.com/lhns/open-cas-linux?ref=ci/both&submodules=1";
     flake = false;
   };
 
@@ -26,11 +26,10 @@
         overlays = [ self.overlays.default ];
       };
       ocKernels = ocPkgs.linuxKernel.packages;
-      ocUnstableKernels =
-        (import nixpkgs-unstable {
-          inherit system;
-          overlays = [ self.overlays.default ];
-        }).linuxKernel.packages;
+      ocUnstable = import nixpkgs-unstable {
+        inherit system;
+        overlays = [ self.overlays.default ];
+      };
     in
     {
       overlays.default = import ./nix/overlays/open-cas.nix { inherit open-cas-src; };
@@ -58,8 +57,15 @@
         # Supported kernels (5.10 to 7.0): the default one is also covered by the VM test.
         open-cas-kmod-lts = ocKernels.linux_6_12.open-cas;
         open-cas-kmod-latest = ocKernels.linux_6_18.open-cas;
-        open-cas-kmod-latest-stable = ocKernels.linux_latest.open-cas;
-        open-cas-kmod-latest-unstable = ocUnstableKernels.linux_latest.open-cas;
+        open-cas-kmod-latest-stable = ocPkgs.linuxPackages_latest.open-cas;
+        open-cas-kmod-latest-unstable = ocUnstable.linuxPackages_latest.open-cas;
+        cmode-eval-test =
+          pkgs.runCommandCC "cmode-eval-test" { }
+            ''
+              d=${open-cas-src}
+              cc -Wall -Werror -I$d/casadm -o t $d/test/utils_tests/casadm-cmode/cmode_eval_test.c $d/casadm/cas_cmode_eval.c
+              ./t | tee $out
+            '';
         open-cas-kmod-5_10 = ocKernels.linux_5_10.open-cas;
         open-cas-kmod-5_15 = ocKernels.linux_5_15.open-cas;
         open-cas-kmod-6_1 = ocKernels.linux_6_1.open-cas;
