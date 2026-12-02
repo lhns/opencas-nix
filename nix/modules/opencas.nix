@@ -525,6 +525,10 @@ let
         except casadm.CasadmError as e:
             print(f"opencas-apply: ERROR: cache {cid}: {e.result.stderr}", file=sys.stderr)
             failed = True
+        except Exception as e:
+            # one cache's failure must not keep the other caches from being applied
+            print(f"opencas-apply: ERROR: cache {cid}: {type(e).__name__}: {e}", file=sys.stderr)
+            failed = True
     sys.exit(1 if failed else 0)
   '';
 
