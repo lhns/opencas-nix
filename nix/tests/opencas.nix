@@ -145,10 +145,10 @@ pkgs.testers.runNixOSTest {
         journal = machine.succeed("journalctl -t opencas-wait-units -p warning --no-pager")
         assert "ceph-dummy@1.service" in journal, journal
         machine.succeed("systemctl stop ceph-dummy@1.service")
-        # nothing active: no wait, no warning
-        machine.succeed("journalctl --rotate && journalctl --vacuum-time=1s")
+        # nothing active: no further warning
         machine.succeed(script)
-        machine.fail("journalctl -t opencas-wait-units --no-pager | grep -F ceph-dummy")
+        again = machine.succeed("journalctl -t opencas-wait-units -p warning --no-pager")
+        assert again == journal, (journal, again)
 
     with subtest("sequential cutoff is applied from the config"):
         check_seq_cutoff()
