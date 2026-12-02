@@ -23,8 +23,15 @@ pkgs.testers.runNixOSTest {
           driveConfig.deviceExtraOpts.serial = "OCCORE";
         }
       ];
+      # stands in for a cephadm daemon: matches the default shutdownWaitFor pattern
+      systemd.services."ceph-dummy@" = {
+        serviceConfig = {
+          ExecStart = "/run/current-system/sw/bin/sleep infinity";
+        };
+      };
       services.opencas = {
         enable = true;
+        shutdownWaitTimeout = 3;
         initializeBlankCaches = true;
         settleTimeout = 120;
         caches."1" = {
@@ -127,6 +134,21 @@ pkgs.testers.runNixOSTest {
         # the absent lazy core did not block the boot; the present one is attached
         machine.succeed("casadm -L -o csv | grep -E '^core,1,.*Active'")
         machine.fail("casadm -L -o csv | grep -E '^core,5,'")
+
+    with subtest("the shutdown wait gives up visibly and the unit timeout covers it"):
+        machine.succeed("systemctl show -p TimeoutStartUSec open-cas-shutdown.service | grep -F 'min'")
+        script = machine.succeed("systemctl cat open-cas-shutdown.service | grep -o '/nix/store/[^ ]*opencas-wait-units'").strip()
+        machine.succeed("systemctl start ceph-dummy@1.service")
+        start = int(machine.succeed("date +%s"))
+        machine.succeed(script)
+        assert int(machine.succeed("date +%s")) - start >= 3, "the wait returned early"
+        journal = machine.succeed("journalctl -t opencas-wait-units -p warning --no-pager")
+        assert "ceph-dummy@1.service" in journal, journal
+        machine.succeed("systemctl stop ceph-dummy@1.service")
+        # nothing active: no wait, no warning
+        machine.succeed("journalctl --rotate && journalctl --vacuum-time=1s")
+        machine.succeed(script)
+        machine.fail("journalctl -t opencas-wait-units --no-pager | grep -F ceph-dummy")
 
     with subtest("sequential cutoff is applied from the config"):
         check_seq_cutoff()

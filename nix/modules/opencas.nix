@@ -532,13 +532,21 @@ let
       lib.makeBinPath [
         pkgs.systemd
         pkgs.coreutils
+        pkgs.gawk
       ]
+    }
+    active() {
+      systemctl list-units --plain --no-legend --state=active,activating,deactivating "$1" | awk '{ print $1 }'
     }
     end=$(( $(date +%s) + ${toString cfg.shutdownWaitTimeout} ))
     for pattern in ${lib.escapeShellArgs cfg.shutdownWaitFor}; do
-      while [ -n "$(systemctl list-units --plain --no-legend --state=active,activating,deactivating "$pattern")" ]         && [ "$(date +%s)" -lt "$end" ]; do
+      while [ -n "$(active "$pattern")" ] && [ "$(date +%s)" -lt "$end" ]; do
         sleep 1
       done
+      left=$(active "$pattern" | tr '\n' ' ')
+      if [ -n "$left" ]; then
+        echo "gave up waiting after ${toString cfg.shutdownWaitTimeout} s, still active: $left" | systemd-cat -t opencas-wait-units -p warning
+      fi
     done
   '';
 
@@ -670,6 +678,17 @@ in
       description = "Seconds open-cas-shutdown.service waits for `shutdownWaitFor`.";
     };
 
+    shutdownStopTimeout = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 1800;
+      description = ''
+        Seconds that the VG deactivation and `casctl stop` may take after the wait.
+        open-cas-shutdown.service gets `TimeoutStartSec = shutdownWaitTimeout + shutdownStopTimeout`
+        (the shipped unit sets none; a oneshot has no start timeout by default, this makes the
+        limit explicit and keeps a stuck wait from blocking the shutdown forever).
+      '';
+    };
+
     lvm = {
       scanLvs = lib.mkOption {
         type = lib.types.bool;
@@ -779,6 +798,7 @@ in
       stopIfChanged = false;
       unitConfig."X-StopOnRemoval" = false;
       unitConfig."X-OnlyManualStart" = true;
+      serviceConfig.TimeoutStartSec = cfg.shutdownWaitTimeout + cfg.shutdownStopTimeout;
       serviceConfig.ExecStartPre = [
         "-${waitForShutdownUnits}"
         "-${deactivateCasVgs}"
