@@ -287,7 +287,9 @@ let
         c.extraFlags
         // lib.optionalAttrs (c.cacheLineSize != null) { cache_line_size = toString c.cacheLineSize; }
         // lib.optionalAttrs c.flushSkip { flush_skip = "yes"; }
-        // lib.optionalAttrs (c.ioClasses != null && c.ioClassFileInConf) { ioclass_file = ioClassPath id c; };
+        // lib.optionalAttrs (c.ioClasses != null && c.ioClassFileInConf) {
+          ioclass_file = ioClassPath id c;
+        };
       extra = lib.concatStringsSep "," (lib.mapAttrsToList (k: v: "${k}=${v}") flags);
     in
     "${id}\t${c.device}\t${c.mode}${lib.optionalString (extra != "") "\t${extra}"}";
@@ -406,7 +408,9 @@ let
           ) (lib.filter (core: core.seqCutoff != null) (coresOf c))
         )
       ) cfg.caches;
-      ioclass = lib.mapAttrs (id: c: ioClassPath id c) (lib.filterAttrs (_: c: c.ioClasses != null) cfg.caches);
+      ioclass = lib.mapAttrs (id: c: ioClassPath id c) (
+        lib.filterAttrs (_: c: c.ioClasses != null) cfg.caches
+      );
     }
   );
 
@@ -740,7 +744,8 @@ in
       '';
     }
     // lib.mapAttrs' (
-      id: c: lib.nameValuePair (lib.removePrefix "/etc/" (ioClassPath id c)) { text = ioClassCsv c.ioClasses; }
+      id: c:
+      lib.nameValuePair (lib.removePrefix "/etc/" (ioClassPath id c)) { text = ioClassCsv c.ioClasses; }
     ) (lib.filterAttrs (_: c: c.ioClasses != null) cfg.caches);
 
     systemd.services.open-cas = {
@@ -788,9 +793,9 @@ in
       restartTriggers = [
         config.environment.etc."opencas/opencas.conf".source
       ]
-      ++ lib.mapAttrsToList (id: c: config.environment.etc.${lib.removePrefix "/etc/" (ioClassPath id c)}.source) (
-        lib.filterAttrs (_: c: c.ioClasses != null) cfg.caches
-      );
+      ++ lib.mapAttrsToList (
+        id: c: config.environment.etc.${lib.removePrefix "/etc/" (ioClassPath id c)}.source
+      ) (lib.filterAttrs (_: c: c.ioClasses != null) cfg.caches);
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
