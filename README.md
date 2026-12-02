@@ -47,8 +47,8 @@ Originally part of [lhns/ceph-nix](https://github.com/lhns/ceph-nix), which now 
 
 ## The module
 
-`services.opencas.caches` maps a cache id to `device`, `mode`, `cacheLineSize`, `flushSkip`, `cleaningAlru`, `extraFlags`, `ioClasses`
-and `cores`. LVM is taught about `/dev/cas*` devices and the raw devices are hidden from it, and a shutdown with active
+`services.opencas.caches` maps a cache id to `device`, `mode`, `cacheLineSize`, `flushSkip`, `cleaningAlru`, `extraFlags`, `ioClasses`,
+`lazyStartup`, `ioClassFile`, `ioClassFileInConf` and `cores`. LVM is taught about `/dev/cas*` devices and the raw devices are hidden from it, and a shutdown with active
 LVs on a cas device does not leave the cache dirty. `initializeBlankCaches` creates a cache once on a device without any
 signature (a marker in `/var/lib/opencas` prevents ever formatting it again); without it, create the cache once with
 `casctl init`. Devices must be `/dev/disk/by-id` or `by-path` links.
@@ -70,7 +70,8 @@ signature (a marker in `/var/lib/opencas` prevents ever formatting it again); wi
 - `shutdownWaitFor` (default `ceph-*@*.service`, `shutdownWaitTimeout` 600 s): `After=ceph.target` alone is not enough,
   because cephadm daemons are `PartOf=` and `Before=` their target, so the target's stop job finishes before the
   daemons stop. `open-cas-shutdown.service` therefore waits until no unit matches before it deactivates VGs and stops
-  the caches.
+  the caches. After `shutdownWaitTimeout` it logs a warning (journal tag `opencas-wait-units`) naming the units still
+  active and goes on. The unit has no start timeout (`TimeoutStartSec=infinity`): the `casctl stop` flush must not be killed.
 - `shutdownAfter` (default `[ "ceph.target" ]`): units stopped before the caches at shutdown. `open-cas-shutdown.service`
   runs after them, deactivates every VG that has a PV on a cas device and then `casctl stop`. Add any other consumer of
   a cas device.

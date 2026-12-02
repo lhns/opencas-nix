@@ -374,10 +374,7 @@ let
     sys.exit(1 if failed else 0)
   '';
 
-  # Re-applies the settings that are not part of the cache metadata, or that may have changed in
-  # opencas.conf, to caches that are already running: IO classes, cleaning and promotion policy and
-  # the flush-skip switch. A cache whose IO class file would take a class out of write-back while
-  # the cache is dirty keeps its classes (the unit fails). Never starts, stops or formats anything and skips caches that are not up.
+  # casadm parameter names of the cleaningAlru options.
   casadmOptionNames = {
     wakeUp = "wake_up";
     stalenessTime = "staleness_time";
@@ -414,13 +411,17 @@ let
     }
   );
 
+  # Re-applies the settings that are not part of the cache metadata, or that may have changed in
+  # opencas.conf, to caches that are already running: IO classes, cleaning and promotion policy,
+  # ALRU and seq-cutoff parameters, the flush-skip switch. A cache whose IO class file would take
+  # a class out of write-back while it is dirty keeps its classes (the unit fails). Never starts,
+  # stops or formats anything; skips caches that are not up.
   applyScript = pkgs.writeScript "opencas-apply" ''
     #!${pkgs.python3}/bin/python3
+    import json
     import sys
     sys.path.insert(0, "${cfg.package}/lib/opencas")
     import opencas
-
-    import json
 
     DATA = json.load(open("${applyData}"))
     ALRU = DATA["alru"]
@@ -540,10 +541,9 @@ let
     }
     end=$(( $(date +%s) + ${toString cfg.shutdownWaitTimeout} ))
     for pattern in ${lib.escapeShellArgs cfg.shutdownWaitFor}; do
-      while [ -n "$(active "$pattern")" ] && [ "$(date +%s)" -lt "$end" ]; do
+      while left=$(active "$pattern" | tr '\n' ' '); [ -n "$left" ] && [ "$(date +%s)" -lt "$end" ]; do
         sleep 1
       done
-      left=$(active "$pattern" | tr '\n' ' ')
       if [ -n "$left" ]; then
         echo "gave up waiting after ${toString cfg.shutdownWaitTimeout} s, still active: $left" | systemd-cat -t opencas-wait-units -p warning
       fi
