@@ -44,6 +44,63 @@ let
     };
   };
 
+  coreType = lib.types.submodule {
+    options = {
+      id = lib.mkOption {
+        type = lib.types.nullOr (lib.types.ints.between 0 4095);
+        default = null;
+        description = ''
+          Core id. null numbers the core by its position in the list, from 1. Ids may have gaps
+          and must be unique per cache; IO class rules name them (`core_id:eq:N`).
+        '';
+      };
+      device = lib.mkOption {
+        type = lib.types.path;
+        description = "Core device (by-id or by-path link).";
+      };
+      lazyStartup = lib.mkOption {
+        type = lib.types.nullOr lib.types.bool;
+        default = null;
+        description = ''
+          Writes `lazy_startup=true` for the core: boot does not wait for the device, and a missing
+          core does not fail the unit. null uses the cache's `lazyStartup`.
+        '';
+      };
+      seqCutoff = lib.mkOption {
+        type = lib.types.nullOr (
+          lib.types.submodule {
+            options = {
+              policy = lib.mkOption {
+                type = lib.types.nullOr (
+                  lib.types.enum [
+                    "always"
+                    "full"
+                    "never"
+                  ]
+                );
+                default = null;
+              };
+              thresholdKiB = lib.mkOption {
+                type = lib.types.nullOr lib.types.ints.positive;
+                default = null;
+              };
+              promotionCount = lib.mkOption {
+                type = lib.types.nullOr lib.types.ints.positive;
+                default = null;
+              };
+            };
+          }
+        );
+        default = null;
+        description = ''
+          Sequential cutoff of this core (`casadm --set-param --name seq-cutoff`). Open CAS keeps it in
+          the cache metadata; `opencas-apply.service` sets the values after every boot and switch, so
+          Nix owns the target. null values are left as they are. Only applied to attached cores.
+        '';
+      };
+    };
+  };
+
   cacheType = lib.types.submodule {
     options = {
       device = lib.mkOption {
@@ -134,18 +191,57 @@ let
           priority 22 and allocation 1.00 unless you define it.
         '';
       };
-      cores = lib.mkOption {
-        type = lib.types.listOf lib.types.path;
-        default = [ ];
+      lazyStartup = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Default of the cores' `lazyStartup`.";
+      };
+      ioClassFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.path;
+        default = null;
+        example = "/etc/opencas/ioclass-config-ceph-1.csv";
+        description = "File name of the IO class CSV under /etc; null is /etc/opencas/ioclass-config-<cache id>.csv.";
+      };
+      ioClassFileInConf = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
         description = ''
-          Core devices (by-id or by-path links). Core ids are assigned from 1 in list order,
-          so the first core is `core_id:eq:1` and shows up as /dev/cas<cache id>-1.
+          Write `ioclass_file=` into opencas.conf. When false the conf has no such field (as
+          with an externally managed CSV); `opencas-apply.service` still loads the file.
+        '';
+      };
+      cores = lib.mkOption {
+        type = lib.types.listOf (lib.types.coercedTo lib.types.path (device: { inherit device; }) coreType);
+        default = [ ];
+        example = lib.literalExpression ''
+          [
+            "/dev/disk/by-id/wwn-0x1"
+            { id = 5; device = "/dev/disk/by-id/wwn-0x2"; lazyStartup = true; }
+          ]
+        '';
+        description = ''
+          Cores: a device path, or `{ id; device; lazyStartup; seqCutoff; }`. A core without `id`
+          gets its position in the list (from 1), so the first one is `core_id:eq:1` and shows up
+          as /dev/cas<cache id>-1.
         '';
       };
     };
   };
 
-  ioClassFile = id: "/etc/opencas/ioclass-config-${id}.csv";
+  ioClassPath =
+    id: c: if c.ioClassFile != null then c.ioClassFile else "/etc/opencas/ioclass-config-${id}.csv";
+
+  # Cores with their final id and lazy flag.
+  coresOf =
+    c:
+    lib.imap1 (
+      n: core:
+      core
+      // {
+        id = if core.id != null then core.id else n;
+        lazy = if core.lazyStartup != null then core.lazyStartup else c.lazyStartup;
+      }
+    ) c.cores;
 
   ioClassCsv =
     classes:
@@ -191,14 +287,23 @@ let
         c.extraFlags
         // lib.optionalAttrs (c.cacheLineSize != null) { cache_line_size = toString c.cacheLineSize; }
         // lib.optionalAttrs c.flushSkip { flush_skip = "yes"; }
-        // lib.optionalAttrs (c.ioClasses != null) { ioclass_file = ioClassFile id; };
+        // lib.optionalAttrs (c.ioClasses != null && c.ioClassFileInConf) {
+          ioclass_file = ioClassPath id c;
+        };
       extra = lib.concatStringsSep "," (lib.mapAttrsToList (k: v: "${k}=${v}") flags);
     in
     "${id}\t${c.device}\t${c.mode}${lib.optionalString (extra != "") "\t${extra}"}";
 
-  rawDevices = lib.concatLists (lib.mapAttrsToList (_: c: [ c.device ] ++ c.cores) cfg.caches);
+  rawDevices = lib.concatLists (
+    lib.mapAttrsToList (_: c: [ c.device ] ++ map (core: core.device) c.cores) cfg.caches
+  );
 
-  coreLines = id: c: lib.imap1 (n: dev: "${id}\t${toString n}\t${dev}") c.cores;
+  coreLines =
+    id: c:
+    map (
+      core:
+      "${id}\t${toString core.id}\t${core.device}${lib.optionalString core.lazy "\tlazy_startup=true"}"
+    ) (coresOf c);
 
   opencasConf = ''
     version=19.3.0
@@ -262,14 +367,14 @@ let
             json.dump({"device": os.path.realpath(cache.device), "serial": serial(cache.device)}, f)
         opencas.configure_cache(cache)
         for core in cache.cores.values():
+            if core.is_lazy() and not os.path.exists(core.device):
+                print(f"opencas-init: lazy core {core.core_id} ({core.device}) is absent, not added")
+                continue
             opencas.add_core(core, False)
     sys.exit(1 if failed else 0)
   '';
 
-  # Re-applies the settings that are not part of the cache metadata, or that may have changed in
-  # opencas.conf, to caches that are already running: IO classes, cleaning and promotion policy and
-  # the flush-skip switch. A cache whose IO class file would take a class out of write-back while
-  # the cache is dirty keeps its classes (the unit fails). Never starts, stops or formats anything and skips caches that are not up.
+  # casadm parameter names of the cleaningAlru options.
   casadmOptionNames = {
     wakeUp = "wake_up";
     stalenessTime = "staleness_time";
@@ -279,26 +384,49 @@ let
     dirtyRatioInertia = "dirty_ratio_inertia";
   };
 
-  alruParams = pkgs.writeText "opencas-alru.json" (
-    builtins.toJSON (
-      lib.mapAttrs (
+  nonNull = lib.filterAttrs (_: v: v != null);
+
+  # What opencas-apply needs besides opencas.conf, by cache id.
+  applyData = pkgs.writeText "opencas-apply.json" (
+    builtins.toJSON {
+      alru = lib.mapAttrs (
+        _: c: lib.mapAttrs' (k: v: lib.nameValuePair casadmOptionNames.${k} v) (nonNull c.cleaningAlru)
+      ) (lib.filterAttrs (_: c: c.cleaningAlru != null) cfg.caches);
+      seq = lib.mapAttrs (
         _: c:
-        lib.mapAttrs' (k: v: lib.nameValuePair casadmOptionNames.${k} v) (
-          lib.filterAttrs (_: v: v != null) c.cleaningAlru
+        lib.listToAttrs (
+          map (
+            core:
+            lib.nameValuePair (toString core.id) (nonNull {
+              policy = core.seqCutoff.policy;
+              threshold = core.seqCutoff.thresholdKiB;
+              promotion_count = core.seqCutoff.promotionCount;
+            })
+          ) (lib.filter (core: core.seqCutoff != null) (coresOf c))
         )
-      ) (lib.filterAttrs (_: c: c.cleaningAlru != null) cfg.caches)
-    )
+      ) cfg.caches;
+      ioclass = lib.mapAttrs (id: c: ioClassPath id c) (
+        lib.filterAttrs (_: c: c.ioClasses != null) cfg.caches
+      );
+    }
   );
 
+  # Re-applies the settings that are not part of the cache metadata, or that may have changed in
+  # opencas.conf, to caches that are already running: IO classes, cleaning and promotion policy,
+  # ALRU and seq-cutoff parameters, the flush-skip switch. A cache whose IO class file would take
+  # a class out of write-back while it is dirty keeps its classes (the unit fails). Never starts,
+  # stops or formats anything; skips caches that are not up.
   applyScript = pkgs.writeScript "opencas-apply" ''
     #!${pkgs.python3}/bin/python3
+    import json
     import sys
     sys.path.insert(0, "${cfg.package}/lib/opencas")
     import opencas
 
-    import json
-
-    ALRU = json.load(open("${alruParams}"))
+    DATA = json.load(open("${applyData}"))
+    ALRU = DATA["alru"]
+    SEQ = DATA["seq"]
+    IOCLASS = DATA["ioclass"]
     casadm = opencas.casadm
 
 
@@ -340,9 +468,8 @@ let
         return modes
 
 
-    def leaving_wb(cache):
+    def leaving_wb(cache, path):
         """Classes that write back now and would not after loading the new CSV."""
-        path = cache.params.get("ioclass_file")
         if path is None:
             return []
         cache_mode = live_cache_mode(cache.cache_id)
@@ -368,7 +495,8 @@ let
             continue
         try:
             load_classes = True
-            leaving = leaving_wb(cache)
+            ioclass_file = IOCLASS.get(str(cid))
+            leaving = leaving_wb(cache, ioclass_file)
             if leaving and dirty_blocks(cid) > 0:
                 print(f"opencas-apply: ERROR: cache {cid}: IO class(es) {leaving} would leave write-back "
                       f"while the cache holds dirty data; the IO class file was not loaded. "
@@ -383,14 +511,47 @@ let
                 casadm.set_param("cleaning-alru", cache_id=cid, **{name: value})
             if "promotion_policy" in cache.params:
                 casadm.set_param("promotion", cache_id=cid, policy=cache.params["promotion_policy"])
-            if load_classes and "ioclass_file" in cache.params:
-                casadm.io_class_load_config(cache_id=cid, ioclass_file=cache.params["ioclass_file"])
+            if load_classes and ioclass_file is not None:
+                casadm.io_class_load_config(cache_id=cid, ioclass_file=ioclass_file)
+            for core_id, params in SEQ.get(str(cid), {}).items():
+                core = cache.cores.get(int(core_id))
+                if core is None or not opencas.is_core_added(core):
+                    print(f"opencas-apply: core {core_id} of cache {cid} is not attached, seq-cutoff skipped")
+                    continue
+                for name, value in params.items():
+                    casadm.set_param("seq-cutoff", cache_id=cid, core_id=core_id, **{name: value})
             flush_skip = "yes" if cache.params.get("flush_skip") == "yes" else "no"
             casadm.set_param("flush-skip", cache_id=cid, enabled=flush_skip)
         except casadm.CasadmError as e:
             print(f"opencas-apply: ERROR: cache {cid}: {e.result.stderr}", file=sys.stderr)
             failed = True
+        except Exception as e:
+            # one cache's failure must not keep the other caches from being applied
+            print(f"opencas-apply: ERROR: cache {cid}: {type(e).__name__}: {e}", file=sys.stderr)
+            failed = True
     sys.exit(1 if failed else 0)
+  '';
+
+  waitForShutdownUnits = pkgs.writeShellScript "opencas-wait-units" ''
+    PATH=${
+      lib.makeBinPath [
+        pkgs.systemd
+        pkgs.coreutils
+        pkgs.gawk
+      ]
+    }
+    active() {
+      systemctl list-units --plain --no-legend --state=active,activating,deactivating "$1" | awk '{ print $1 }'
+    }
+    end=$(( $(date +%s) + ${toString cfg.shutdownWaitTimeout} ))
+    for pattern in ${lib.escapeShellArgs cfg.shutdownWaitFor}; do
+      while left=$(active "$pattern" | tr '\n' ' '); [ -n "$left" ] && [ "$(date +%s)" -lt "$end" ]; do
+        sleep 1
+      done
+      if [ -n "$left" ]; then
+        echo "gave up waiting after ${toString cfg.shutdownWaitTimeout} s, still active: $left" | systemd-cat -t opencas-wait-units -p warning
+      fi
+    done
   '';
 
   deactivateCasVgs = pkgs.writeShellScript "opencas-deactivate-vgs" ''
@@ -504,6 +665,39 @@ in
       '';
     };
 
+    shutdownWaitFor = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ "ceph-*@*.service" ];
+      description = ''
+        Unit name patterns that have to be gone (inactive) before open-cas-shutdown.service
+        deactivates the VGs and stops the caches. `After=ceph.target` alone does not do this: cephadm
+        daemons are `PartOf=` and `Before=` their target, so the target's stop job ends before the
+        daemons have stopped. Units still active after `shutdownWaitTimeout` seconds are given up on.
+      '';
+    };
+
+    shutdownWaitTimeout = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 600;
+      description = "Seconds open-cas-shutdown.service waits for `shutdownWaitFor`.";
+    };
+
+    lvm = {
+      scanLvs = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "`devices/scan_lvs` in lvm.conf (LVs are not scanned as PVs).";
+      };
+      useDevicesFile = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          `devices/use_devicesfile` in lvm.conf. LVM maintains /etc/lvm/devices/system.devices
+          itself; the module never writes that file.
+        '';
+      };
+    };
+
     settleTimeout = lib.mkOption {
       type = lib.types.ints.positive;
       default = 1780;
@@ -527,6 +721,14 @@ in
       message = "services.opencas.caches.${id}: cleaningAlru needs extraFlags.cleaning_policy = \"alru\"";
     }) cfg.caches
     ++ lib.mapAttrsToList (id: c: {
+      assertion = lib.unique (map (core: core.id) (coresOf c)) == map (core: core.id) (coresOf c);
+      message = "services.opencas.caches.${id}: core ids must be unique (cores without id take their list position)";
+    }) cfg.caches
+    ++ lib.mapAttrsToList (id: c: {
+      assertion = lib.hasPrefix "/etc/" (ioClassPath id c);
+      message = "services.opencas.caches.${id}.ioClassFile must be under /etc";
+    }) cfg.caches
+    ++ lib.mapAttrsToList (id: c: {
       assertion = !(c.extraFlags ? flush_skip);
       message = "services.opencas.caches.${id}: use the flushSkip option instead of extraFlags.flush_skip";
     }) cfg.caches;
@@ -546,13 +748,16 @@ in
       # unless the by-id/by-path directories are scanned, and the filter needs those aliases.
       "lvm/lvm.conf".text = lib.mkIf config.services.lvm.enable ''
         devices/types = [ "cas", 16 ]
+        devices/scan_lvs = ${if cfg.lvm.scanLvs then "1" else "0"}
+        devices/use_devicesfile = ${if cfg.lvm.useDevicesFile then "1" else "0"}
         devices/obtain_device_list_from_udev = 0
         devices/scan = [ "/dev", "/dev/disk/by-id", "/dev/disk/by-path" ]
         devices/global_filter = [ ${lib.concatMapStringsSep ", " (d: ''"r|^${d}$|"'') rawDevices} ]
       '';
     }
     // lib.mapAttrs' (
-      id: c: lib.nameValuePair "opencas/ioclass-config-${id}.csv" { text = ioClassCsv c.ioClasses; }
+      id: c:
+      lib.nameValuePair (lib.removePrefix "/etc/" (ioClassPath id c)) { text = ioClassCsv c.ioClasses; }
     ) (lib.filterAttrs (_: c: c.ioClasses != null) cfg.caches);
 
     systemd.services.open-cas = {
@@ -586,7 +791,14 @@ in
       stopIfChanged = false;
       unitConfig."X-StopOnRemoval" = false;
       unitConfig."X-OnlyManualStart" = true;
-      serviceConfig.ExecStartPre = "-${deactivateCasVgs}";
+      # No start timeout (the Type=oneshot default, made explicit): `casctl stop` flushes dirty data
+      # and must never be killed. Matches the unit's week-long JobTimeoutSec and TimeoutStopSec.
+      # Only the wait for shutdownWaitFor is bounded, by its own loop.
+      serviceConfig.TimeoutStartSec = "infinity";
+      serviceConfig.ExecStartPre = [
+        "-${waitForShutdownUnits}"
+        "-${deactivateCasVgs}"
+      ];
     };
 
     systemd.services.opencas-apply = lib.mkIf cfg.applyOnSwitch {
@@ -597,9 +809,9 @@ in
       restartTriggers = [
         config.environment.etc."opencas/opencas.conf".source
       ]
-      ++ lib.mapAttrsToList (id: _: config.environment.etc."opencas/ioclass-config-${id}.csv".source) (
-        lib.filterAttrs (_: c: c.ioClasses != null) cfg.caches
-      );
+      ++ lib.mapAttrsToList (
+        id: c: config.environment.etc.${lib.removePrefix "/etc/" (ioClassPath id c)}.source
+      ) (lib.filterAttrs (_: c: c.ioClasses != null) cfg.caches);
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;

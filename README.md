@@ -47,8 +47,8 @@ Originally part of [lhns/ceph-nix](https://github.com/lhns/ceph-nix), which now 
 
 ## The module
 
-`services.opencas.caches` maps a cache id to `device`, `mode`, `cacheLineSize`, `flushSkip`, `cleaningAlru`, `extraFlags`, `ioClasses`
-and `cores`. LVM is taught about `/dev/cas*` devices and the raw devices are hidden from it, and a shutdown with active
+`services.opencas.caches` maps a cache id to `device`, `mode`, `cacheLineSize`, `flushSkip`, `cleaningAlru`, `extraFlags`, `ioClasses`,
+`lazyStartup`, `ioClassFile`, `ioClassFileInConf` and `cores`. LVM is taught about `/dev/cas*` devices and the raw devices are hidden from it, and a shutdown with active
 LVs on a cas device does not leave the cache dirty. `initializeBlankCaches` creates a cache once on a device without any
 signature (a marker in `/var/lib/opencas` prevents ever formatting it again); without it, create the cache once with
 `casctl init`. Devices must be `/dev/disk/by-id` or `by-path` links.
@@ -58,6 +58,20 @@ signature (a marker in `/var/lib/opencas` prevents ever formatting it again); wi
 - `flushSkip = true` writes `flush_skip=yes` into the cache's extra fields. The fork's `opencas.py` applies it
   (`casadm --set-param --name flush-skip --enabled yes`) after every cache start or load, because the module keeps the
   switch in RAM only. Bio coalescing and queue plugging are always on and have no option.
+- `cores` entries are a device path or `{ id; device; lazyStartup; seqCutoff }`. Without `id` a core takes its list
+  position from 1; ids may have gaps (IO class rules name them) and must be unique per cache. `lazyStartup`
+  (per core, default from the cache's `lazyStartup`) writes `lazy_startup=true`: boot does not wait for a missing
+  device and the cache and the other cores come up. `seqCutoff = { policy; thresholdKiB; promotionCount; }` is set by
+  `opencas-apply` after every boot and switch on attached cores.
+- `ioClassFile` (default `/etc/opencas/ioclass-config-<id>.csv`) names the CSV; `ioClassFileInConf = false` leaves
+  `ioclass_file=` out of `opencas.conf` (the file is still loaded by `opencas-apply`).
+- `lvm.scanLvs` (default false) and `lvm.useDevicesFile` (default true) set `devices/scan_lvs` and
+  `devices/use_devicesfile`. LVM owns `/etc/lvm/devices/system.devices`; the module never writes it.
+- `shutdownWaitFor` (default `ceph-*@*.service`, `shutdownWaitTimeout` 600 s): `After=ceph.target` alone is not enough,
+  because cephadm daemons are `PartOf=` and `Before=` their target, so the target's stop job finishes before the
+  daemons stop. `open-cas-shutdown.service` therefore waits until no unit matches before it deactivates VGs and stops
+  the caches. After `shutdownWaitTimeout` it logs a warning (journal tag `opencas-wait-units`) naming the units still
+  active and goes on. The unit has no start timeout (`TimeoutStartSec=infinity`): the `casctl stop` flush must not be killed.
 - `shutdownAfter` (default `[ "ceph.target" ]`): units stopped before the caches at shutdown. `open-cas-shutdown.service`
   runs after them, deactivates every VG that has a PV on a cas device and then `casctl stop`. Add any other consumer of
   a cas device.

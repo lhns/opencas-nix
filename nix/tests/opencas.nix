@@ -23,8 +23,15 @@ pkgs.testers.runNixOSTest {
           driveConfig.deviceExtraOpts.serial = "OCCORE";
         }
       ];
+      # stands in for a cephadm daemon: matches the default shutdownWaitFor pattern
+      systemd.services."ceph-dummy@" = {
+        serviceConfig = {
+          ExecStart = "/run/current-system/sw/bin/sleep infinity";
+        };
+      };
       services.opencas = {
         enable = true;
+        shutdownWaitTimeout = 3;
         initializeBlankCaches = true;
         settleTimeout = 120;
         caches."1" = {
@@ -39,7 +46,25 @@ pkgs.testers.runNixOSTest {
             flushMaxBuffers = 55;
             activityThreshold = 4000;
           };
-          cores = [ "/dev/disk/by-id/virtio-OCCORE" ];
+          ioClassFile = "/etc/opencas/ioclass-config-ceph-1.csv";
+          ioClassFileInConf = false;
+          cores = [
+            {
+              id = 1;
+              device = "/dev/disk/by-id/virtio-OCCORE";
+              seqCutoff = {
+                policy = "always";
+                thresholdKiB = 2048;
+                promotionCount = 4;
+              };
+            }
+            # an id with a gap, and a disk the VM does not have: boot must not wait for it
+            {
+              id = 5;
+              device = "/dev/disk/by-id/virtio-OCCOREMISSING";
+              lazyStartup = true;
+            }
+          ];
           ioClasses = [
             {
               id = 1;
@@ -93,6 +118,41 @@ pkgs.testers.runNixOSTest {
                 "Flush max buffers": "55", "Activity threshold [ms]": "4000"}
         assert all(got.get(k) == v for k, v in want.items()), got
 
+    def check_seq_cutoff():
+        out = machine.succeed("casadm --get-param --name seq-cutoff --cache-id 1 --core-id 1 --output-format csv")
+        print(out)
+        assert "always" in out and ",2048" in out and ",4" in out, out
+
+    with subtest("core ids, lazy startup and file names come from the config"):
+        conf = machine.succeed("cat /etc/opencas/opencas.conf")
+        print(conf)
+        assert "1\t1\t/dev/disk/by-id/virtio-OCCORE\n" in conf, conf
+        assert "1\t5\t/dev/disk/by-id/virtio-OCCOREMISSING\tlazy_startup=true" in conf, conf
+        assert "ioclass_file" not in conf, conf
+        machine.succeed("test -s /etc/opencas/ioclass-config-ceph-1.csv")
+        machine.fail("test -e /etc/opencas/ioclass-config-1.csv")
+        # the absent lazy core did not block the boot; the present one is attached
+        machine.succeed("casadm -L -o csv | grep -E '^core,1,.*Active'")
+        machine.fail("casadm -L -o csv | grep -E '^core,5,'")
+
+    with subtest("the shutdown wait gives up visibly and the unit has no start timeout"):
+        machine.succeed("systemctl show -p TimeoutStartUSec open-cas-shutdown.service | grep -Fx 'TimeoutStartUSec=infinity'")
+        script = machine.succeed("systemctl cat open-cas-shutdown.service | grep -o '/nix/store/[^ ]*opencas-wait-units'").strip()
+        machine.succeed("systemctl start ceph-dummy@1.service")
+        start = int(machine.succeed("date +%s"))
+        machine.succeed(script)
+        assert int(machine.succeed("date +%s")) - start >= 3, "the wait returned early"
+        journal = machine.succeed("journalctl -t opencas-wait-units -p warning --no-pager")
+        assert "ceph-dummy@1.service" in journal, journal
+        machine.succeed("systemctl stop ceph-dummy@1.service")
+        # nothing active: no further warning
+        machine.succeed(script)
+        again = machine.succeed("journalctl -t opencas-wait-units -p warning --no-pager")
+        assert again == journal, (journal, again)
+
+    with subtest("sequential cutoff is applied from the config"):
+        check_seq_cutoff()
+
     with subtest("cache is created from the config"):
         out = machine.succeed("casadm -L")
         print(out)
@@ -119,8 +179,14 @@ pkgs.testers.runNixOSTest {
 
     with subtest("LVM accepts cas devices"):
         machine.succeed("lvmconfig devices/types | tee /dev/stderr | grep -F '\"cas\"'")
+        machine.succeed("lvmconfig devices/scan_lvs | grep -F 0")
+        machine.succeed("lvmconfig devices/use_devicesfile | grep -F 1")
         machine.succeed("pvcreate /dev/cas1-1 && vgcreate vgcas /dev/cas1-1 && lvcreate -L 32M -n lv vgcas")
+        # LVM wrote its own devices file; the module has no part in it
+        machine.succeed("grep -F cas1-1 /etc/lvm/devices/system.devices")
         machine.succeed("lvremove -y vgcas/lv && vgremove -y vgcas && pvremove -y /dev/cas1-1")
+        machine.succeed("test -e /etc/lvm/devices/system.devices")
+        machine.succeed("md5sum /etc/lvm/devices/system.devices > /var/tmp/devices.md5")
 
     with subtest("first boot recorded the init marker"):
         machine.succeed("test -s /var/lib/opencas/initialized/1")
@@ -186,6 +252,9 @@ pkgs.testers.runNixOSTest {
         sum_ = machine.succeed("dd if=/dev/cas1-1 bs=1M skip=128 count=32 iflag=direct | md5sum | cut -d' ' -f1").strip()
         assert sum_ == machine.succeed("md5sum < /tmp/dirty | cut -d' ' -f1").strip()
 
+    with subtest("a switch leaves the LVM devices file alone"):
+        machine.succeed("md5sum -c /var/tmp/devices.md5")
+
     with subtest("after a flush the switch applies the class mode"):
         machine.succeed("casadm -F -i 1")
         assert dirty_blocks() == 0, dirty_blocks()
@@ -199,12 +268,15 @@ pkgs.testers.runNixOSTest {
     with subtest("cache and data survive a reboot"):
         # ALRU values do not survive a load; the live ones are changed to see the boot set them
         machine.succeed("casadm --set-param --name cleaning-alru --cache-id 1 --wake-up 99")
+        machine.succeed("casadm --set-param --name seq-cutoff --cache-id 1 --core-id 1 --policy never")
         machine.shutdown()
         machine.start()
         machine.wait_for_unit("multi-user.target")
         machine.wait_for_unit("open-cas.service")
         machine.wait_for_unit("opencas-apply.service")
         check_alru()
+        check_seq_cutoff()
+        machine.succeed("md5sum -c /var/tmp/devices.md5")
         machine.succeed("casadm -L -o csv | grep -E '^cache,1,.*Running'")
         machine.succeed("casadm -L -o csv | grep -E '^core,1,.*Active'")
         sum_ = machine.succeed("head -c 67108864 /dev/cas1-1 | md5sum | cut -d' ' -f1").strip()
