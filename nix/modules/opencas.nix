@@ -678,17 +678,6 @@ in
       description = "Seconds open-cas-shutdown.service waits for `shutdownWaitFor`.";
     };
 
-    shutdownStopTimeout = lib.mkOption {
-      type = lib.types.ints.positive;
-      default = 1800;
-      description = ''
-        Seconds that the VG deactivation and `casctl stop` may take after the wait.
-        open-cas-shutdown.service gets `TimeoutStartSec = shutdownWaitTimeout + shutdownStopTimeout`
-        (the shipped unit sets none; a oneshot has no start timeout by default, this makes the
-        limit explicit and keeps a stuck wait from blocking the shutdown forever).
-      '';
-    };
-
     lvm = {
       scanLvs = lib.mkOption {
         type = lib.types.bool;
@@ -798,7 +787,10 @@ in
       stopIfChanged = false;
       unitConfig."X-StopOnRemoval" = false;
       unitConfig."X-OnlyManualStart" = true;
-      serviceConfig.TimeoutStartSec = cfg.shutdownWaitTimeout + cfg.shutdownStopTimeout;
+      # No start timeout (the Type=oneshot default, made explicit): `casctl stop` flushes dirty data
+      # and must never be killed. Matches the unit's week-long JobTimeoutSec and TimeoutStopSec.
+      # Only the wait for shutdownWaitFor is bounded, by its own loop.
+      serviceConfig.TimeoutStartSec = "infinity";
       serviceConfig.ExecStartPre = [
         "-${waitForShutdownUnits}"
         "-${deactivateCasVgs}"

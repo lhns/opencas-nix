@@ -135,8 +135,8 @@ pkgs.testers.runNixOSTest {
         machine.succeed("casadm -L -o csv | grep -E '^core,1,.*Active'")
         machine.fail("casadm -L -o csv | grep -E '^core,5,'")
 
-    with subtest("the shutdown wait gives up visibly and the unit timeout covers it"):
-        machine.succeed("systemctl show -p TimeoutStartUSec open-cas-shutdown.service | grep -F 'min'")
+    with subtest("the shutdown wait gives up visibly and the unit has no start timeout"):
+        machine.succeed("systemctl show -p TimeoutStartUSec open-cas-shutdown.service | grep -Fx 'TimeoutStartUSec=infinity'")
         script = machine.succeed("systemctl cat open-cas-shutdown.service | grep -o '/nix/store/[^ ]*opencas-wait-units'").strip()
         machine.succeed("systemctl start ceph-dummy@1.service")
         start = int(machine.succeed("date +%s"))
