@@ -17,7 +17,7 @@ let
   # v26.03.3 added Linux 7.0 support (commit "Add support for kernel 7.0 and Ubuntu 26.04").
   # The lower bound is the oldest kernel nixpkgs ships; configure.d probes older APIs but
   # nothing below 6.6 is tested here.
-  supported = lib.versionAtLeast kernel.version "5.10" && lib.versionOlder kernel.version "7.1";
+  supported = lib.versionAtLeast kernel.version "5.10";
 in
 stdenv.mkDerivation {
   pname = "open-cas-kmod";
