@@ -59,13 +59,11 @@
         open-cas-kmod-latest = ocKernels.linux_6_18.open-cas;
         open-cas-kmod-latest-stable = ocPkgs.linuxPackages_latest.open-cas;
         open-cas-kmod-latest-unstable = ocUnstable.linuxPackages_latest.open-cas;
-        cmode-eval-test =
-          pkgs.runCommandCC "cmode-eval-test" { }
-            ''
-              d=${open-cas-src}
-              cc -Wall -Werror -I$d/casadm -o t $d/test/utils_tests/casadm-cmode/cmode_eval_test.c $d/casadm/cas_cmode_eval.c
-              ./t | tee $out
-            '';
+        cmode-eval-test = pkgs.runCommandCC "cmode-eval-test" { } ''
+          d=${open-cas-src}
+          cc -Wall -Werror -I$d/casadm -o t $d/test/utils_tests/casadm-cmode/cmode_eval_test.c $d/casadm/cas_cmode_eval.c
+          ./t | tee $out
+        '';
         open-cas-kmod-5_10 = ocKernels.linux_5_10.open-cas;
         open-cas-kmod-5_15 = ocKernels.linux_5_15.open-cas;
         open-cas-kmod-6_1 = ocKernels.linux_6_1.open-cas;
