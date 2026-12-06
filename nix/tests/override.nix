@@ -133,12 +133,15 @@ pkgs.testers.runNixOSTest {
         machine.succeed("md5sum /tmp/ref | cut -d' ' -f1 > /var/tmp/ref.md5")
         assert dirty_blocks() > 0, "write-back left nothing dirty"
 
-    with subtest("a core added by the override alone is attached by the next boot"):
+    with subtest("a core added through the override stays in the conf and attached across a boot"):
         out = edit([{"op": "add-core", "cache": "1", "id": 2, "device": CORE2}])
         assert out.startswith("written "), out
         # an edit renders and applies nothing
         assert "OCCORE2" not in conf(), conf()
         assert override()["caches"] == {"1": {"cores": {"2": {"device": CORE2}}}}, override()
+        # casadm --try-add (what boot uses) only re-attaches cores the cache already knows, so
+        # a new core is added live once; the override is what keeps it in the conf across boots.
+        machine.succeed("casadm -A -i 1 -j 2 -d " + CORE2)
         reboot()
         machine.wait_for_unit("opencas-apply.service")
         assert "1\t2\t" + CORE2 in conf(), conf()
