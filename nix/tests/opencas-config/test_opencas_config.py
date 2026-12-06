@@ -334,6 +334,14 @@ class Validation(Env):
         "device twice": {"schema": 1, "caches": {"1": {"cores": {"2": {"device": BY_ID + "core-b"}}}}},
         "device twice by-path": {"schema": 1, "caches": {"2": {"cores": {"2": {"device": "/dev/disk/by-path/core-a"}}}}},
         "core is a cache": {"schema": 1, "caches": {"2": {"cores": {"2": {"device": BY_ID + "nvme-C1"}}}}},
+        "top null": None,
+        "device a number": {"schema": 1, "caches": {"1": {"cores": {"2": {"device": 5}}}}},
+        "removed a number": {"schema": 1, "caches": {"1": {"cores": {"2": {"removed": 5}}}}},
+        "core entry a string": {"schema": 1, "caches": {"1": {"cores": {"2": "x"}}}},
+        "cache entry a list": {"schema": 1, "caches": {"1": []}},
+        "class id a string": {"schema": 1, "caches": {"1": {"ioClasses": [{"id": "x", "name": "a"}]}}},
+        "class a string": {"schema": 1, "caches": {"1": {"ioClasses": ["x"]}}},
+        "class name a number": {"schema": 1, "caches": {"1": {"ioClasses": [{"id": 1, "name": 5}]}}},
         "same device in the override twice": {"schema": 1, "caches": {"2": {"cores": {
             "1": {"device": BY_ID + "z"}, "2": {"device": BY_ID + "z"}}}}},
     }
@@ -368,6 +376,21 @@ class Validation(Env):
         os.mkdir(self.override)  # a directory: unreadable
         rc, _, _ = self.render()
         self.assertEqual(rc, 1)
+
+    def test_an_internal_error_still_renders_the_base(self):
+        _, base, _ = self.render("--no-override")
+        self.set_override(self.ov({"1": {"cores": {"2": {"device": BY_ID + "new"}}}}))
+        real = oc.merge
+
+        def boom(*a):
+            raise KeyError("bug")
+        oc.merge = boom
+        self.addCleanup(setattr, oc, "merge", real)
+        rc, files, se = self.render()
+        self.assertEqual(rc, 1)
+        self.assertIn("KeyError", se)
+        self.assertEqual(files["opencas/opencas.conf"], base["opencas/opencas.conf"])
+        self.assertEqual(json.loads(files["effective.json"])["override"]["status"], "rejected")
 
     def test_valid_boundaries_are_accepted(self):
         self.set_override(self.ov({"1": {"cores": {"0": {"device": BY_ID + "a"}, "4095": {"device": "/dev/disk/by-path/b"}},

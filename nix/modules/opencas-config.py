@@ -501,22 +501,34 @@ def cmd_render(args):
         if use_override:
             stack.enter_context(lock())
         caches, status, error, ov = declared["caches"], "none", None, {}
+        files = None
         if use_override:
+            # Any failure on the override path falls back to the base, not only a validation error:
+            # a traceback here would leave no conf, and no cache would load at boot.
             try:
                 ov, existed = read_override(path, declared)
                 caches = merge(declared, ov)
-                if args.prune:
-                    new, log = prune(declared, ov)
-                    for line in log:
-                        print(line)
-                    if new != ov:
-                        write_override(path, new)
-                        ov = new
                 status = "applied" if ov else "none"
-            except OverrideError as e:
-                caches, ov, status, error, rc = declared["caches"], {}, "rejected", str(e), 1
-                print(f"opencas-config: ERROR: override {path} rejected: {e}", file=sys.stderr)
-        files = render_files(caches, effective_doc(declared, caches, status, error, ov))
+                files = render_files(caches, effective_doc(declared, caches, status, error, ov))
+            except Exception as e:
+                why = str(e) if isinstance(e, OverrideError) else f"{type(e).__name__}: {e}"
+                caches, ov, status, error, rc, files = declared["caches"], {}, "rejected", why, 1, None
+                print(f"opencas-config: ERROR: override {path} rejected: {why}", file=sys.stderr)
+            if args.prune and status != "rejected":
+                new, log = prune(declared, ov)
+                for line in log:
+                    print(line)
+                if new != ov:
+                    try:
+                        write_override(path, new)
+                    except OSError as e:  # the merged render is still right; only the file keeps redundant entries
+                        rc = 1
+                        print(f"opencas-config: ERROR: cannot prune {path}: {e}", file=sys.stderr)
+                    else:
+                        ov = new
+                        files = render_files(caches, effective_doc(declared, caches, "applied" if ov else "none", error, ov))
+        if files is None:
+            files = render_files(caches, effective_doc(declared, caches, status, error, ov))
         if args.out:
             write_tree(args.out, files)
         else:

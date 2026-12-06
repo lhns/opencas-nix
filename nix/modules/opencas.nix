@@ -891,7 +891,13 @@ in
       description = "Render the Open CAS config (declared plus runtime override)";
       unitConfig.DefaultDependencies = false;
       before = [ "open-cas.service" ] ++ lib.optional cfg.initializeBlankCaches "opencas-init.service";
-      wantedBy = [ "open-cas.service" ] ++ lib.optional cfg.initializeBlankCaches "opencas-init.service";
+      # multi-user.target too: a switch only starts new units wanted by an active target, and
+      # open-cas.service is never restarted by one (the conf would dangle until the next boot).
+      wantedBy = [
+        "open-cas.service"
+        "multi-user.target"
+      ]
+      ++ lib.optional cfg.initializeBlankCaches "opencas-init.service";
       restartTriggers = [ declaredJson ];
       serviceConfig = {
         Type = "oneshot";
