@@ -211,11 +211,12 @@ pkgs.testers.runNixOSTest {
         assert machine.succeed("cat " + OVERRIDE) == "garbage\n"
 
         reboot()
-        # the base boots: its core comes back (the known reboot hazard of a rejected override)
+        # the base boots and its conf has core 1 again (the reboot hazard of a rejected override);
+        # boot only re-attaches cores the cache still knows, and core 1 was removed with casadm -R
         machine.succeed("systemctl is-failed opencas-render.service")
         machine.succeed("systemctl is-active open-cas.service")
         machine.succeed("casadm -L -o csv | grep -E '^cache,1,.*Running'")
-        machine.succeed("casadm -L -o csv | grep -E '^core,1,.*Active'")
+        assert "1	1	" + CORE1 in conf(), conf()
         assert effective()["override"]["status"] == "rejected", effective()["override"]
         assert "direct&done" in classes(), classes()
         machine.succeed("cmp /etc/opencas/opencas.conf " + BASE_CONF)
