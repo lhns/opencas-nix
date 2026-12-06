@@ -13,7 +13,7 @@ Originally part of [lhns/ceph-nix](https://github.com/lhns/ceph-nix), which now 
 - `overlays.default`: `pkgs.open-cas` (userspace) and `open-cas` in every `linuxPackages` set (kernel module).
 - `packages.{open-cas, open-cas-kmod, default}`: userspace and the module for the default kernel.
 - `nixosModules.{opencas, default}`: `services.opencas`; the module adds the overlay itself.
-- `checks`: `opencas` (VM test), `open-cas-kmod-*` (5.10, 5.15, 6.1, 6.6, 6.12, 6.18), `formatting`.
+- `checks`: `opencas` and `override` (VM tests), `opencas-config-unit`, `open-cas-kmod-*` (5.10, 5.15, 6.1, 6.6, 6.12, 6.18), `formatting`.
 
 ## Usage
 
@@ -80,7 +80,7 @@ signature (a marker in `/var/lib/opencas` prevents ever formatting it again); wi
 
 ### What `nixos-rebuild switch` does
 
-Nix owns `/etc/opencas/opencas.conf` and the IO class CSVs. A switch never stops, formats, initializes or detaches a
+Nix owns `/etc/opencas/opencas.conf` and the IO class CSVs (with `runtimeOverrideFile`, Nix plus the override, see below). A switch never stops, formats, initializes or detaches a
 running cache:
 
 - `open-cas.service` (loads caches with metadata and attaches cores, `casctl settle`, at boot), `open-cas-shutdown.service`
@@ -109,6 +109,67 @@ The VM test switches to a specialisation with other IO class modes and flush ski
 the cache row and the invocation ids of the Open CAS units are unchanged, the dirty block count is unchanged, the data
 reads back, and the new IO class modes and flush-skip value are applied.
 
+### Runtime override
+
+`services.opencas.runtimeOverrideFile` (default null, e.g. `"/var/lib/opencas/override.json"`) lets a host change cores
+and IO classes without a rebuild ([ADR 3](docs/adr/0003-runtime-override-of-the-config.md)). The path is absolute, not
+under `/etc` or `/nix/store`, and **on the root filesystem** (the render runs before `local-fs-pre.target`); a tmpfiles
+rule creates its directory. `services.opencas.generatedEtc` (read-only) is the base alone, rendered at build time:
+`opencas/opencas.conf`, the CSVs at their /etc-relative paths and `effective.json`. It exists with or without the
+override; read it instead of `environment.etc`.
+
+`opencas-config` (always in `systemPackages`) is the renderer and editor; `render`, `show`, `edit` and `raw-devices`
+read `/etc/opencas/declared.json` (the options as JSON, from the store). Exit codes: 0 ok, 1 error, 2 refused (one line
+`refused: [<code>] <text>`; codes `override-invalid`, `conflict`, `invalid-op`).
+
+- `edit --ops JSON` changes the file under a lock and prints `unchanged` or `written <path>`. It renders and applies
+  nothing: restart `opencas-apply.service` afterwards. Ops: `{"op":"add-core","cache":"1","id":2,"device":D,"lazyStartup":true}`,
+  `{"op":"remove-core","cache":"1","id":2,"device":D}`, `{"op":"set-ioclasses","cache":"1","ioClasses":[...]}`
+  (refused when the base declares no `ioClasses`). Adding is idempotent; a device or id already used is a `conflict`.
+- `show [--ops JSON]` prints the effective config now (the ops are not written); `render` writes a new generation under
+  `/run/opencas` and repoints `/run/opencas/current`; `raw-devices` lists the cache and core devices of the effective
+  config.
+- `/etc/opencas/effective.json`: `{"schema":1, "caches": {...}, "override": {"status": "none|applied|rejected", "error",
+  "file", "caches"}}`. `caches` has the shape of `declared.json`'s; `override.caches` are the entries not (yet) in the
+  repository.
+
+The override file (schema 1; any validation failure rejects the whole file):
+
+```json
+{"schema": 1,
+ "caches": {
+   "1": {
+     "cores": {
+       "2": {"device": "/dev/disk/by-id/dm-name-ceph--x-data", "lazyStartup": true},
+       "3": {"removed": "/dev/disk/by-id/wwn-0x5000c500aaaa"}
+     },
+     "ioClasses": [ {"id": 1, "name": "metadata&done", "priority": 0, "allocation": "1.00", "cacheMode": "wb"} ]
+   }
+ }}
+```
+
+Core ids are decimal strings 0..4095. A device entry (a `by-id` or `by-path` link) sets the core at that id, replacing the
+base's; `{"removed": D}` removes the base core at that id when its device has the same basename, else it is stale and
+without effect. `ioClasses` replaces the cache's list (same fields and ranges as the option) and is only allowed for a
+cache whose base declares `ioClasses`. After the merge no device (by basename) may appear twice, nor be a cache device.
+
+Pruning (`opencas-apply` and `edit`, never the boot render): device entries the base now has with the same device and lazy
+flag, removals the base no longer has, `ioClasses` equal to the base's, and empty caches are dropped and the file is
+rewritten atomically (`pruned: ...` in the journal). A switch to a base that has taken over an entry prunes it; a valid
+override that conflicts with the new base is rejected like any other invalid one.
+
+Failure behaviour: an invalid or conflicting override renders the base alone, `effective.json` says `rejected` with the
+error, `opencas-render.service` and `opencas-apply.service` fail (`systemctl --failed`, journal `ERROR`), no IO class
+file is loaded on any cache (the classes persist in the cache metadata), and every `edit` is refused with
+`[override-invalid]`. `open-cas.service` only `Wants` the render, so the caches still load at boot.
+**Hazard:** when the override is rejected at a reboot, cores it removed come back from the base, and a core moved to
+another cache could be attached to its old cache again. Fix the override before rebooting. To fix: edit the file by
+hand, or delete it (`rm`), then `systemctl restart opencas-apply.service`.
+
+Not covered: LVM's `global_filter` stays base-only (it is built at evaluation time); on OSD hosts `use_devicesfile=1` and
+`scan_lvs=0` keep raw cores out of LVM anyway. A switch still never attaches or detaches cores: new ones attach at the next
+boot (or with `casadm`), removed ones are detached with `casadm -R` first, then deleted from the override.
+
 ### Kernels
 
 The kernel module is built for `boot.kernelPackages` and an assertion rejects kernels outside what this Open CAS release
@@ -119,7 +180,8 @@ changes were validated on el9 5.14.0-583/-722/-763 (RHEL kernels) and, for `v26.
 (6.18.59 at the locked nixpkgs, its own config) with the module this flake builds, in the fork's stress rows on a lab VM;
 nothing from this repo has run on real hardware.
 
-The VM test is `nix build .#checks.x86_64-linux.opencas` (also part of `nix flake check`; it needs KVM).
+The VM tests are `nix build .#checks.x86_64-linux.opencas` and `.#checks.x86_64-linux.override` (also part of `nix flake check`; they need KVM). The override's
+renderer has unit tests that run anywhere: `python3 -m unittest discover -s nix/tests/opencas-config`.
 
 ## License
 
