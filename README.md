@@ -118,7 +118,7 @@ rule creates its directory. `services.opencas.generatedEtc` (read-only) is the b
 `opencas/opencas.conf`, the CSVs at their /etc-relative paths and `effective.json`. It exists with or without the
 override; read it instead of `environment.etc`.
 
-`opencas-config` (always in `systemPackages`) is the renderer and editor; `render`, `show`, `edit` and `raw-devices`
+`opencas-config` (always in `systemPackages`) is the renderer and editor; `render`, `show`, `edit`, `check` and `raw-devices`
 read `/etc/opencas/declared.json` (the options as JSON, from the store). Exit codes: 0 ok, 1 error, 2 refused (one line
 `refused: [<code>] <text>`; codes `override-invalid`, `conflict`, `invalid-op`).
 
@@ -128,7 +128,8 @@ read `/etc/opencas/declared.json` (the options as JSON, from the store). Exit co
   (refused when the base declares no `ioClasses`). Adding is idempotent; a device or id already used is a `conflict`.
 - `show [--ops JSON]` prints the effective config now (the ops are not written); `render` writes a new generation under
   `/run/opencas` and repoints `/run/opencas/current`; `raw-devices` lists the cache and core devices of the effective
-  config.
+  config. `check` (read-only, no lock) prints `ok` and exits 0 when the override file is absent or would be accepted
+  against the given declared file, else prints the reason on stderr and exits 1; the pre-switch check runs it.
 - `/etc/opencas/effective.json`: `{"schema":1, "caches": {...}, "override": {"status": "none|applied|rejected", "error",
   "file", "caches"}}`. `caches` has the shape of `declared.json`'s; `override.caches` are the entries not (yet) in the
   repository.
@@ -162,9 +163,21 @@ Failure behaviour: an invalid or conflicting override renders the base alone, `e
 error, `opencas-render.service` and `opencas-apply.service` fail (`systemctl --failed`, journal `ERROR`), no IO class
 file is loaded on any cache (the classes persist in the cache metadata), and every `edit` is refused with
 `[override-invalid]`. `open-cas.service` only `Wants` the render, so the caches still load at boot.
-**Hazard:** when the override is rejected at a reboot, cores it removed come back from the base, and a core moved to
-another cache could be attached to its old cache again. Fix the override before rebooting. To fix: edit the file by
-hand, or delete it (`rm`), then `systemctl restart opencas-apply.service`.
+To fix: edit the file by hand, or delete it (`rm`), then `systemctl restart opencas-apply.service`.
+
+**Hazards of a rejected override at a reboot** (the boot render falls back to the base). Cores are attached with
+`casadm --try-add`, which only attaches a core the cache's metadata already knows, so a core removed with `casadm -R`
+comes back into the conf but not into the cache. What does go wrong: (a) cores the override *added* are missing from
+the conf, so if their device appears after the cache loaded nothing attaches them (cache Incomplete, the OSD on it stays
+down); (b) `raw-devices` and LVM's `global_filter` fall back to the base, so only `use_devicesfile=1` and `scan_lvs=0`
+keep LVM off such raw cores; (c) a non-lazy base core the override removed makes `casctl settle` wait up to
+`settleTimeout`. Fix or delete the file before rebooting.
+
+Pre-switch check: with the override enabled, `system.preSwitchChecks.opencas-override` runs
+`opencas-config check --declared <the new declared.json>` before every `switch-to-configuration` action (switch, boot,
+test, dry-activate and check). A switch to a base that conflicts with the still valid override is refused before
+anything changes, with `override <path> would be rejected by the new configuration: <why>`; fix the override or the
+base. `NIXOS_NO_CHECK=1` skips all pre-switch checks. The VM test covers both.
 
 Not covered: LVM's `global_filter` stays base-only (it is built at evaluation time); on OSD hosts `use_devicesfile=1` and
 `scan_lvs=0` keep raw cores out of LVM anyway. A switch still never attaches or detaches cores: new ones attach at the next
