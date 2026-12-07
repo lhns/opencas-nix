@@ -243,77 +243,77 @@ let
       }
     ) c.cores;
 
-  ioClassCsv =
-    classes:
-    let
-      withZero =
-        if lib.any (c: c.id == 0) classes then
-          classes
-        else
-          [
-            {
-              id = 0;
-              name = "unclassified";
-              priority = 22;
-              allocation = "1.00";
-              cacheMode = null;
-            }
-          ]
-          ++ classes;
-      sorted = lib.sort (a: b: a.id < b.id) withZero;
-      withMode = lib.any (c: c.cacheMode != null) classes;
-      row =
-        c:
-        lib.concatStringsSep "," (
-          [
-            (toString c.id)
-            (if c.id == 0 then "unclassified" else c.name)
-            (lib.optionalString (c.priority != null) (toString c.priority))
-            c.allocation
-          ]
-          ++ lib.optional withMode (lib.optionalString (c.cacheMode != null) c.cacheMode)
-        );
-      header =
-        "IO class id,IO class name,Eviction priority,Allocation"
-        + lib.optionalString withMode ",Cache mode";
-    in
-    lib.concatStringsSep "\n" ([ header ] ++ map row sorted) + "\n";
-
-  # opencas.py lowercases the extra fields, so the file name has to be lowercase.
-  cacheLine =
-    id: c:
-    let
-      flags =
-        c.extraFlags
-        // lib.optionalAttrs (c.cacheLineSize != null) { cache_line_size = toString c.cacheLineSize; }
-        // lib.optionalAttrs c.flushSkip { flush_skip = "yes"; }
-        // lib.optionalAttrs (c.ioClasses != null && c.ioClassFileInConf) {
-          ioclass_file = ioClassPath id c;
-        };
-      extra = lib.concatStringsSep "," (lib.mapAttrsToList (k: v: "${k}=${v}") flags);
-    in
-    "${id}\t${c.device}\t${c.mode}${lib.optionalString (extra != "") "\t${extra}"}";
-
   rawDevices = lib.concatLists (
     lib.mapAttrsToList (_: c: [ c.device ] ++ map (core: core.device) c.cores) cfg.caches
   );
 
-  coreLines =
-    id: c:
-    map (
-      core:
-      "${id}\t${toString core.id}\t${core.device}${lib.optionalString core.lazy "\tlazy_startup=true"}"
-    ) (coresOf c);
+  overrideFile = cfg.runtimeOverrideFile;
+  overrideEnabled = overrideFile != null;
 
-  opencasConf = ''
-    version=19.3.0
-    # Generated from services.opencas.caches
-    [caches]
-    ${lib.concatStringsSep "\n" (lib.mapAttrsToList cacheLine cfg.caches)}
-
-    [cores]
-    ${lib.concatStringsSep "\n" (lib.concatLists (lib.mapAttrsToList coreLines cfg.caches))}
+  # The one renderer/merger, shared by build time (generatedEtc) and the units.
+  opencasConfig = pkgs.runCommand "opencas-config" { meta.mainProgram = "opencas-config"; } ''
+    mkdir -p $out/bin
+    { echo '#!${pkgs.python3}/bin/python3'; cat ${./opencas-config.py}; } > $out/bin/opencas-config
+    chmod +x $out/bin/opencas-config
   '';
+
+  nonNull = lib.filterAttrs (_: v: v != null);
+
+  # cfg.caches as the renderer reads it: IO class file resolved, cores with their final ids.
+  declaredCache = id: c: {
+    device = toString c.device;
+    inherit (c)
+      mode
+      cacheLineSize
+      flushSkip
+      extraFlags
+      lazyStartup
+      ioClassFileInConf
+      ;
+    cleaningAlru = if c.cleaningAlru == null then null else nonNull c.cleaningAlru;
+    ioClasses =
+      if c.ioClasses == null then
+        null
+      else
+        map (k: {
+          inherit (k)
+            id
+            name
+            priority
+            allocation
+            cacheMode
+            ;
+        }) c.ioClasses;
+    ioClassFile = ioClassPath id c;
+    cores = map (core: {
+      inherit (core) id lazyStartup;
+      device = toString core.device;
+      seqCutoff =
+        if core.seqCutoff == null then
+          null
+        else
+          {
+            inherit (core.seqCutoff) policy thresholdKiB promotionCount;
+          };
+    }) (lib.sort (a: b: a.id < b.id) (coresOf c));
+  };
+
+  declaredJson = pkgs.writeText "opencas-declared.json" (
+    builtins.toJSON {
+      schema = 1;
+      inherit overrideFile;
+      caches = lib.mapAttrs declaredCache cfg.caches;
+    }
+  );
+
+  # The base alone, rendered at build time (no IFD: nothing reads it during evaluation).
+  generatedEtc = pkgs.runCommand "opencas-etc" { } ''
+    ${opencasConfig}/bin/opencas-config render --no-override --declared ${declaredJson} --out $out
+  '';
+
+  # With the override enabled /etc points at the runtime render (the resolv.conf pattern).
+  etcSource =
+    rel: if overrideEnabled then "/run/opencas/current/${rel}" else "${generatedEtc}/${rel}";
 
   # Creates caches that hold no Open CAS metadata yet (first boot); known caches are left to
   # open-cas.service, which loads them. Formatting happens at most once per cache id: a marker
@@ -384,8 +384,6 @@ let
     dirtyRatioInertia = "dirty_ratio_inertia";
   };
 
-  nonNull = lib.filterAttrs (_: v: v != null);
-
   # What opencas-apply needs besides opencas.conf, by cache id.
   applyData = pkgs.writeText "opencas-apply.json" (
     builtins.toJSON {
@@ -411,6 +409,15 @@ let
     }
   );
 
+  # opencas-apply renders first (an edit takes effect through it); no override, nothing to run.
+  renderCommand = lib.optionals overrideEnabled [
+    "${opencasConfig}/bin/opencas-config"
+    "render"
+    "--prune"
+    "--declared"
+    "${declaredJson}"
+  ];
+
   # Re-applies the settings that are not part of the cache metadata, or that may have changed in
   # opencas.conf, to caches that are already running: IO classes, cleaning and promotion policy,
   # ALRU and seq-cutoff parameters, the flush-skip switch. A cache whose IO class file would take
@@ -419,10 +426,12 @@ let
   applyScript = pkgs.writeScript "opencas-apply" ''
     #!${pkgs.python3}/bin/python3
     import json
+    import subprocess
     import sys
     sys.path.insert(0, "${cfg.package}/lib/opencas")
     import opencas
 
+    RENDER = ${builtins.toJSON renderCommand}
     DATA = json.load(open("${applyData}"))
     ALRU = DATA["alru"]
     SEQ = DATA["seq"]
@@ -485,9 +494,31 @@ let
                 if effective(m) == "wb" and effective(new.get(i, fallback)) != "wb"]
 
 
+    def rejection():
+        """Why the override was rejected, or None. effective.json decides, not the exit code: a
+        failed prune write also exits 1 but renders the merged config."""
+        try:
+            o = json.load(open("/etc/opencas/effective.json"))["override"]
+            if o["status"] == "rejected":
+                return f"override {o['file']} rejected: {o['error']}"
+        except (OSError, ValueError, KeyError):
+            return "the config could not be rendered"
+        return None
+
+
+    failed = False
+    skip_classes = None
+    if RENDER:
+        # Re-renders from the override file (this is how an edit takes effect) and prunes it.
+        rc = subprocess.run(RENDER).returncode
+        if rc != 0:
+            # A rejection renders the base. It lacks the rules for override-added cores, and the
+            # classes persist in the cache metadata, so no class file is loaded on any cache.
+            skip_classes = rejection()
+        failed = rc != 0
+
     opencas.wait_for_cas_ctrl()
     config = opencas.cas_config.from_file(opencas.cas_config.default_location, allow_incomplete=True)
-    failed = False
     for cache in config.caches.values():
         cid = cache.cache_id
         if not opencas.is_cache_started(cache):
@@ -495,7 +526,7 @@ let
             continue
         try:
             load_classes = True
-            ioclass_file = IOCLASS.get(str(cid))
+            ioclass_file = None if skip_classes else IOCLASS.get(str(cid))
             leaving = leaving_wb(cache, ioclass_file)
             if leaving and dirty_blocks(cid) > 0:
                 print(f"opencas-apply: ERROR: cache {cid}: IO class(es) {leaving} would leave write-back "
@@ -529,6 +560,8 @@ let
             # one cache's failure must not keep the other caches from being applied
             print(f"opencas-apply: ERROR: cache {cid}: {type(e).__name__}: {e}", file=sys.stderr)
             failed = True
+    if skip_classes:
+        print(f"opencas-apply: ERROR: {skip_classes}; IO classes not loaded", file=sys.stderr)
     sys.exit(1 if failed else 0)
   '';
 
@@ -567,6 +600,15 @@ let
     done
   '';
 
+  renderUnit = lib.optional overrideEnabled "opencas-render.service";
+
+  # The devices of the effective config, which the override may have changed.
+  rawDeviceList =
+    if overrideEnabled then
+      "$(${opencasConfig}/bin/opencas-config raw-devices --declared ${declaredJson})"
+    else
+      lib.escapeShellArgs rawDevices;
+
   # LVM event-activates a VG from a raw core as soon as udev sees it, a few seconds before the cache is
   # loaded and before the by-id links its global_filter relies on exist. The activated LVs hold the
   # core open, so Open CAS cannot attach it. Release them before open-cas.service attaches cores.
@@ -579,7 +621,7 @@ let
       ]
     }
     udevadm settle --timeout=30
-    for dev in ${lib.escapeShellArgs rawDevices}; do
+    for dev in ${rawDeviceList}; do
       real=$(readlink -f "$dev") || continue
       for holder in /sys/class/block/$(basename "$real")/holders/*; do
         [ -e "$holder/dm/name" ] || continue
@@ -648,6 +690,32 @@ in
         classes and the unit fails.
         It never starts, stops, formats or detaches a cache, and does not change the cache mode,
         cache line size or cores of a running cache.
+      '';
+    };
+
+    runtimeOverrideFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/var/lib/opencas/override.json";
+      description = ''
+        A host-local JSON file with deltas to `caches` (cores, IO classes) that `opencas-config` merges
+        into the declared config at runtime, without a rebuild. null: Nix alone owns `/etc/opencas`.
+        With a path, `/etc/opencas/opencas.conf` and the IO class CSVs link to a render in
+        `/run/opencas`, made by `opencas-render.service` before the caches load and by
+        `opencas-apply.service` on every run. Absolute, not under `/etc` or `/nix/store`, and on the
+        root filesystem (the render runs before `local-fs-pre.target`). See the README.
+      '';
+    };
+
+    generatedEtc = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      default = generatedEtc;
+      defaultText = lib.literalExpression "<store directory>";
+      description = ''
+        The config rendered from `caches` alone, without any override: `opencas/opencas.conf`, every IO
+        class CSV at its /etc-relative path and `effective.json`. Exists whether or not the override is
+        enabled; read it instead of `environment.etc`.
       '';
     };
 
@@ -731,17 +799,37 @@ in
     ++ lib.mapAttrsToList (id: c: {
       assertion = !(c.extraFlags ? flush_skip);
       message = "services.opencas.caches.${id}: use the flushSkip option instead of extraFlags.flush_skip";
-    }) cfg.caches;
+    }) cfg.caches
+    ++ lib.optional overrideEnabled {
+      assertion =
+        lib.hasPrefix "/" overrideFile
+        && !(lib.hasPrefix "/etc/" overrideFile)
+        && !(lib.hasPrefix "/nix/store/" overrideFile);
+      message = "services.opencas.runtimeOverrideFile must be an absolute path outside /etc and /nix/store";
+    };
 
     boot.extraModulePackages = [ cfg.kernelPackage ];
     boot.kernelModules = [ "cas_cache" ];
 
     services.udev.packages = [ cfg.package ];
     systemd.packages = [ cfg.package ];
-    environment.systemPackages = [ cfg.package ];
+    environment.systemPackages = [
+      cfg.package
+      opencasConfig
+    ];
+
+    # A switch to a base that conflicts with the still valid override would make the next boot render
+    # the base alone; refuse it up front. Runs for every action; NIXOS_NO_CHECK=1 bypasses it.
+    system.preSwitchChecks = lib.optionalAttrs overrideEnabled {
+      opencas-override = "${opencasConfig}/bin/opencas-config check --declared ${declaredJson}";
+    };
+
+    systemd.tmpfiles.rules = lib.optional overrideEnabled "d ${dirOf overrideFile} 0755 root root -";
 
     environment.etc = {
-      "opencas/opencas.conf".text = opencasConf;
+      "opencas/opencas.conf".source = etcSource "opencas/opencas.conf";
+      "opencas/declared.json".source = declaredJson;
+      "opencas/effective.json".source = etcSource "effective.json";
       # LVM ignores unknown block devices; cas devices need an explicit type (max 16 partitions).
       # The raw cache and core devices must not be scanned: a core carries the same PV signature as
       # its cas device, which makes LVM refuse both ("duplicates"). LVM only knows the kernel names
@@ -757,7 +845,9 @@ in
     }
     // lib.mapAttrs' (
       id: c:
-      lib.nameValuePair (lib.removePrefix "/etc/" (ioClassPath id c)) { text = ioClassCsv c.ioClasses; }
+      lib.nameValuePair (lib.removePrefix "/etc/" (ioClassPath id c)) {
+        source = etcSource (lib.removePrefix "/etc/" (ioClassPath id c));
+      }
     ) (lib.filterAttrs (_: c: c.ioClasses != null) cfg.caches);
 
     systemd.services.open-cas = {
@@ -766,7 +856,9 @@ in
         "local-fs.target"
         "local-fs-pre.target"
       ];
-      after = [ "systemd-modules-load.service" ];
+      after = [ "systemd-modules-load.service" ] ++ renderUnit;
+      # Wants, never Requires: a broken override must not keep the caches from loading.
+      wants = renderUnit;
       # A switch must never touch the running caches: no restart, no stop (also not when the
       # unit is removed). It only loads caches that hold metadata, at boot.
       restartIfChanged = false;
@@ -801,17 +893,42 @@ in
       ];
     };
 
+    # Not gated by applyOnSwitch: the caches load from this render at boot. A rejected override
+    # fails this unit (and opencas-apply) but the base is rendered, so boot goes on.
+    systemd.services.opencas-render = lib.mkIf overrideEnabled {
+      description = "Render the Open CAS config (declared plus runtime override)";
+      unitConfig.DefaultDependencies = false;
+      before = [ "open-cas.service" ] ++ lib.optional cfg.initializeBlankCaches "opencas-init.service";
+      # multi-user.target too: a switch only starts new units wanted by an active target, and
+      # open-cas.service is never restarted by one (the conf would dangle until the next boot).
+      wantedBy = [
+        "open-cas.service"
+        "multi-user.target"
+      ]
+      ++ lib.optional cfg.initializeBlankCaches "opencas-init.service";
+      restartTriggers = [
+        declaredJson
+        opencasConfig
+      ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${opencasConfig}/bin/opencas-config render --declared ${declaredJson}";
+      };
+    };
+
     systemd.services.opencas-apply = lib.mkIf cfg.applyOnSwitch {
       description = "Apply the Open CAS runtime settings to running caches";
       unitConfig.DefaultDependencies = false;
-      after = [ "open-cas.service" ];
+      after = [ "open-cas.service" ] ++ renderUnit;
+      wants = renderUnit;
       wantedBy = [ "multi-user.target" ];
+      # The /etc sources are constant /run paths with the override; these cover every input.
       restartTriggers = [
-        config.environment.etc."opencas/opencas.conf".source
-      ]
-      ++ lib.mapAttrsToList (
-        id: c: config.environment.etc.${lib.removePrefix "/etc/" (ioClassPath id c)}.source
-      ) (lib.filterAttrs (_: c: c.ioClasses != null) cfg.caches);
+        declaredJson
+        applyData
+        opencasConfig
+      ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
@@ -825,7 +942,9 @@ in
       after = [
         "systemd-modules-load.service"
         "systemd-udevd.service"
-      ];
+      ]
+      ++ renderUnit;
+      wants = renderUnit;
       before = [ "open-cas.service" ];
       wantedBy = [ "open-cas.service" ];
       # Formats only at boot (or when first introduced): a changed script never re-runs it.

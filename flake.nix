@@ -47,6 +47,17 @@
 
       checks.${system} = {
         opencas = import ./nix/tests/opencas.nix { inherit pkgs self; };
+        override = import ./nix/tests/override.nix { inherit pkgs self; };
+        opencas-config-unit =
+          pkgs.runCommand "opencas-config-unit"
+            {
+              nativeBuildInputs = [ pkgs.python3 ];
+            }
+            ''
+              cd ${self}
+              python3 -B -m unittest discover -v -s nix/tests/opencas-config
+              touch $out
+            '';
         # Supported kernels (5.10 to 7.0): the default one is also covered by the VM test.
         open-cas-kmod-lts = ocKernels.linux_6_12.open-cas;
         open-cas-kmod-latest = ocKernels.linux_6_18.open-cas;
