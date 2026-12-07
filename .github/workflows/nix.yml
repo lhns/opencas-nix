@@ -25,7 +25,7 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm && sudo udevadm settle
           [ -w /dev/kvm ] || sudo chmod 666 /dev/kvm
           test -w /dev/kvm
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: system-features = nixos-test benchmark big-parallel kvm
       # No local Nix on the dev machine: pushes get flake.lock and formatting written here.
