@@ -114,7 +114,9 @@ The kernel module is built for `boot.kernelPackages` and an assertion rejects ke
 supports (5.10 to 7.0, and nixpkgs does not ship 7.0 on its own, so effectively 5.10 to 6.18). The nixpkgs 26.05 default
 kernel is 6.18, which is in range. CI builds the module for 5.10, 5.15, 6.1, 6.6, 6.12 and 6.18; the VM test runs on the
 default kernel. nixpkgs `linux_latest` (7.3) does not build: `classifier.c` fails to compile on 7.x. The fork's mode
-changes were validated on el9 5.14.0-583/-722 (RHEL kernels) only; nothing from this repo has run on real hardware.
+changes were validated on el9 5.14.0-583/-722/-763 (RHEL kernels) and, for `v26.03.3+mode.7`, on nixpkgs `linux_6_18`
+(6.18.59 at the locked nixpkgs, its own config) with the module this flake builds, in the fork's stress rows on a lab VM;
+nothing from this repo has run on real hardware.
 
 The VM test is `nix build .#checks.x86_64-linux.opencas` (also part of `nix flake check`; it needs KVM).
 
