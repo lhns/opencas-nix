@@ -68,6 +68,14 @@ pkgs.testers.runNixOSTest {
           core2
         ];
       };
+      # A base that takes core 2's device for another id: the override the test writes (core 2 at id 2)
+      # becomes a conflict, which the pre-switch check must refuse.
+      specialisation.conflict.configuration = {
+        services.opencas.caches."1".cores = lib.mkForce [
+          core1
+          (core2 // { id = 3; })
+        ];
+      };
     };
 
   testScript = ''
@@ -195,6 +203,9 @@ pkgs.testers.runNixOSTest {
         assert "direct" not in base_csv, base_csv
 
     with subtest("a broken override: apply fails, the base is rendered and boot is not stopped"):
+        # an override-added core is attached when the override breaks and the machine reboots
+        edit([{"op": "add-core", "cache": "1", "id": 2, "device": CORE2}])
+        machine.succeed("casadm -A -i 1 -j 2 -d " + CORE2)
         machine.succeed("echo garbage > " + OVERRIDE)
         machine.fail("systemctl restart opencas-apply.service")
         machine.succeed("systemctl is-failed opencas-apply.service")
@@ -220,6 +231,14 @@ pkgs.testers.runNixOSTest {
         assert effective()["override"]["status"] == "rejected", effective()["override"]
         assert "direct&done" in classes(), classes()
         machine.succeed("cmp /etc/opencas/opencas.conf " + BASE_CONF)
+        # the core the override added is not in the conf, so nothing would attach it if its device
+        # showed up after the cache loaded; whether this boot attached it from the cache metadata
+        # is only recorded (the log of casadm -L below), not asserted
+        assert "OCCORE2" not in conf(), conf()
+        print(machine.succeed("casadm -L"))
+        # back to the state the next subtests expect: no core attached
+        machine.execute("casadm -F -i 1; casadm -R -i 1 -j 2")
+        machine.fail("casadm -L -o csv | grep -E '^core,2,'")
 
         # fixed by deleting the file
         machine.succeed("rm " + OVERRIDE)
@@ -233,8 +252,30 @@ pkgs.testers.runNixOSTest {
             machine.succeed("casadm -L -o csv | grep -E '^cache,1,'").strip(),
         )
 
-    with subtest("a switch prunes what the new base has taken over and leaves the caches alone"):
+    with subtest("the pre-switch check refuses a base that conflicts with the override"):
         edit([{"op": "add-core", "cache": "1", "id": 2, "device": CORE2}])
+        conflict = "/run/current-system/specialisation/conflict/bin/switch-to-configuration"
+        pinned = invariants()
+        before = machine.succeed("readlink /run/current-system; readlink /etc/opencas/declared.json; cat " + OVERRIDE
+                                 + "; cat /etc/opencas/opencas.conf")
+        # test, and check (which only runs the pre-switch checks): refused, nothing touched
+        for action in ("test", "check"):
+            status, out = machine.execute(f"{conflict} {action} 2>&1")
+            print(out)
+            assert status != 0, (action, out)
+            assert "would be rejected by the new configuration" in out and "Pre-switch check 'opencas-override' failed" in out, out
+        assert invariants() == pinned, "the refused switch changed a unit or the cache"
+        after = machine.succeed("readlink /run/current-system; readlink /etc/opencas/declared.json; cat " + OVERRIDE
+                                + "; cat /etc/opencas/opencas.conf")
+        assert after == before, (before, after)
+        machine.succeed("systemctl is-active opencas-render.service opencas-apply.service")
+        assert effective()["override"]["status"] == "none", effective()["override"]
+        # NIXOS_NO_CHECK=1 skips the pre-switch checks, so check has nothing left to fail
+        machine.succeed("NIXOS_NO_CHECK=1 " + conflict + " check 2>&1")
+        # a valid switch (the base of the next subtest does not conflict) passes the check
+        machine.succeed("/run/current-system/specialisation/withcore2/bin/switch-to-configuration check 2>&1")
+
+    with subtest("a switch prunes what the new base has taken over and leaves the caches alone"):
         assert override()["caches"]["1"]["cores"]["2"]["device"] == CORE2, override()
         pinned = invariants()
         out = machine.succeed("/run/current-system/specialisation/withcore2/bin/switch-to-configuration test 2>&1")
