@@ -495,13 +495,15 @@ let
 
 
     def rejection():
+        """Why the override was rejected, or None. effective.json decides, not the exit code: a
+        failed prune write also exits 1 but renders the merged config."""
         try:
             o = json.load(open("/etc/opencas/effective.json"))["override"]
             if o["status"] == "rejected":
                 return f"override {o['file']} rejected: {o['error']}"
         except (OSError, ValueError, KeyError):
-            pass
-        return "the config could not be rendered"
+            return "the config could not be rendered"
+        return None
 
 
     failed = False
@@ -509,9 +511,9 @@ let
     if RENDER:
         # Re-renders from the override file (this is how an edit takes effect) and prunes it.
         rc = subprocess.run(RENDER).returncode
-        if rc == 1:
-            # The base was rendered. It lacks the rules for override-added cores, and the classes
-            # persist in the cache metadata, so no class file is loaded on any cache.
+        if rc != 0:
+            # A rejection renders the base. It lacks the rules for override-added cores, and the
+            # classes persist in the cache metadata, so no class file is loaded on any cache.
             skip_classes = rejection()
         failed = rc != 0
 
@@ -816,6 +818,12 @@ in
       opencasConfig
     ];
 
+    # A switch to a base that conflicts with the still valid override would make the next boot render
+    # the base alone; refuse it up front. Runs for every action; NIXOS_NO_CHECK=1 bypasses it.
+    system.preSwitchChecks = lib.optionalAttrs overrideEnabled {
+      opencas-override = "${opencasConfig}/bin/opencas-config check --declared ${declaredJson}";
+    };
+
     systemd.tmpfiles.rules = lib.optional overrideEnabled "d ${dirOf overrideFile} 0755 root root -";
 
     environment.etc = {
@@ -898,7 +906,10 @@ in
         "multi-user.target"
       ]
       ++ lib.optional cfg.initializeBlankCaches "opencas-init.service";
-      restartTriggers = [ declaredJson ];
+      restartTriggers = [
+        declaredJson
+        opencasConfig
+      ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
@@ -916,6 +927,7 @@ in
       restartTriggers = [
         declaredJson
         applyData
+        opencasConfig
       ];
       serviceConfig = {
         Type = "oneshot";
