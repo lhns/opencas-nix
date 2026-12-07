@@ -40,3 +40,23 @@ jobs:
             git push
           fi
       - run: nix flake check -L
+
+  # The build number in nix/pkgs/open-cas/common.nix must be what the fork's own version script
+  # derives for the locked rev (the Nix source has no history to derive it from).
+  cas-version:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: recorded build number equals the fork's
+        run: |
+          rev=$(jq -r '.nodes["open-cas-src"].locked.rev' flake.lock)
+          git clone -q https://github.com/lhns/open-cas-linux fork
+          git -C fork checkout -q "$rev"
+          (cd fork/tools && ./cas_version_gen.sh)
+          derived=$(sed -n 's/^CAS_VERSION=//p' fork/.metadata/cas_version)
+          build=$(sed -n 's/^ *build = \([0-9]*\);$/\1/p' nix/pkgs/open-cas/common.nix)
+          recorded=$(printf '26.03.3.%04d.release' "$build")
+          echo "fork $rev: $derived, recorded: $recorded"
+          test "$derived" = "$recorded"
