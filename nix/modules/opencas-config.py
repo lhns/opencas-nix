@@ -237,7 +237,9 @@ def merge(declared, ov):
         for sid, e in ent.get("cores", {}).items():
             n = int(sid)
             if "device" in e:
-                cores[n] = {"id": n, "device": e["device"], "lazyStartup": e.get("lazyStartup"), "seqCutoff": None}
+                # the slot keeps the base core's seq-cutoff (opencas-apply sets it by core id)
+                seq = cores[n].get("seqCutoff") if n in cores else None
+                cores[n] = {"id": n, "device": e["device"], "lazyStartup": e.get("lazyStartup"), "seqCutoff": seq}
             elif n in cores and base_name(cores[n]["device"]) == base_name(e["removed"]):
                 del cores[n]
         c["cores"] = [cores[n] for n in sorted(cores)]
@@ -593,6 +595,24 @@ def cmd_edit(args):
     return 0
 
 
+def cmd_check(args):
+    """Would this override be accepted against that declared file? Read-only, takes no lock; for the
+    pre-switch check with the new configuration's declared file."""
+    declared = load_declared(args.declared)
+    path = declared.get("overrideFile")
+    if path:
+        try:
+            ov, _ = read_override(path, declared)
+            merge(declared, ov)
+        except Exception as e:  # as in render: anything that would make it fall back to the base
+            why = str(e) if isinstance(e, OverrideError) else f"{type(e).__name__}: {e}"
+            print(f"opencas-config: ERROR: override {path} would be rejected by the new configuration: {why}",
+                  file=sys.stderr)
+            return 1
+    print("ok")
+    return 0
+
+
 def cmd_raw_devices(args):
     declared = load_declared(args.declared)
     caches = declared["caches"]
@@ -632,6 +652,9 @@ def main(argv=None):
     common(e)
     e.add_argument("--ops", required=True)
     e.set_defaults(fn=cmd_edit)
+    k = sub.add_parser("check")
+    common(k)
+    k.set_defaults(fn=cmd_check)
     d = sub.add_parser("raw-devices")
     common(d)
     d.set_defaults(fn=cmd_raw_devices)

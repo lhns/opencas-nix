@@ -253,6 +253,17 @@ class Merge(Env):
         self.assertNotIn("1\t1\t/dev/disk/by-id/core-a", cores)
         self.assertEqual(eff["caches"]["1"]["cores"][0]["seqCutoff"], None)
 
+    def test_slot_keeps_the_base_seq_cutoff(self):
+        # opencas-apply sets seq-cutoff by core id, so the effective config must agree
+        seq = {"policy": "always", "thresholdKiB": 1024, "promotionCount": None}
+        self.declared["caches"]["1"]["cores"][0]["seqCutoff"] = seq
+        self.write_declared(self.declared)
+        for entry in ({"device": BY_ID + "replacement"}, {"device": BY_ID + "core-a", "lazyStartup": True}):
+            _, eff = self.effective({"1": {"cores": {"1": entry}}})
+            self.assertEqual(eff["caches"]["1"]["cores"][0]["seqCutoff"], seq)
+        _, eff = self.effective({"1": {"cores": {"3": {"device": BY_ID + "new"}}}})
+        self.assertEqual(eff["caches"]["1"]["cores"][1]["seqCutoff"], None)
+
     def test_remove_core(self):
         files, _ = self.effective({"1": {"cores": {"1": {"removed": BY_ID + "core-a"}}}})
         self.assertFalse([l for l in self.conf_cores(files) if l.startswith("1\t1\t")])
@@ -416,6 +427,46 @@ class Validation(Env):
         self.assertEqual(json.loads(files["effective.json"])["override"]["status"], "rejected")
 
 
+class Check(Env):
+    def test_absent_file_is_ok(self):
+        self.assertEqual(self.run_cli("check"), (0, "ok\n", ""))
+
+    def test_valid_override_is_ok_and_nothing_is_written(self):
+        self.set_override(self.ov({"1": {"cores": {"2": {"device": BY_ID + "new"}}}}))
+        before = self.read_text()
+        self.assertEqual(self.run_cli("check"), (0, "ok\n", ""))
+        self.assertEqual(self.read_text(), before)
+        self.assertFalse(os.path.exists(self.run_dir))
+
+    def test_no_override_file_configured_is_ok(self):
+        self.declared["overrideFile"] = None
+        self.write_declared(self.declared)
+        self.assertEqual(self.run_cli("check")[0], 0)
+
+    def test_invalid_json_fails(self):
+        self.set_override("garbage")
+        rc, out, err = self.run_cli("check")
+        self.assertEqual((rc, out), (1, ""))
+        self.assertTrue(err.startswith(
+            f"opencas-config: ERROR: override {self.override} would be rejected by the new configuration: "), err)
+        self.assertEqual(self.read_text(), "garbage")
+
+    def test_conflict_with_the_new_base_fails(self):
+        self.set_override(self.ov({"2": {"cores": {"2": {"device": BY_ID + "later"}}}}))
+        self.assertEqual(self.run_cli("check")[0], 0)
+        self.declared["caches"]["10"]["cores"].append(core(9, "later"))
+        self.write_declared(self.declared)
+        rc, out, err = self.run_cli("check")
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("would be rejected by the new configuration: device", err)
+        self.assertIn("/dev/disk/by-id/later", err)
+
+    def test_unreadable_declared_fails(self):
+        rc, _, err = self.cli("check", "--declared", os.path.join(self.tmp.name, "missing.json"))
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot read", err)
+
+
 class Prune(Env):
     def prune(self, caches):
         self.set_override(self.ov(caches))
@@ -464,6 +515,19 @@ class Prune(Env):
             "1": {"cores": {"1": {"device": BY_ID + "core-a"}, "2": {"device": BY_ID + "new"}}},
             "2": {"cores": {"1": {"removed": BY_ID + "x"}}}})
         self.assertEqual(left, {"1": {"cores": {"2": {"device": BY_ID + "new"}}}})
+
+    def test_failed_prune_write_is_not_a_rejection(self):
+        # opencas-apply decides from effective.json, not from the exit code
+        self.set_override(self.ov({"1": {"cores": {"1": {"device": BY_ID + "core-a"}}}}))
+        real = oc.write_override
+        oc.write_override = lambda *a: (_ for _ in ()).throw(OSError("read-only"))
+        self.addCleanup(setattr, oc, "write_override", real)
+        rc, files, se = self.render("--prune")
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot prune", se)
+        eff = json.loads(files["effective.json"])
+        self.assertEqual(eff["override"]["status"], "applied")
+        self.assertEqual(files["opencas/opencas.conf"], EXPECTED_CONF)
 
     def test_boot_render_does_not_prune(self):
         self.set_override(self.ov({"1": {"cores": {"1": {"device": BY_ID + "core-a"}}}}))
