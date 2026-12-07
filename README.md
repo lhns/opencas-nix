@@ -167,7 +167,8 @@ To fix: edit the file by hand, or delete it (`rm`), then `systemctl restart open
 
 **Hazards of a rejected override at a reboot** (the boot render falls back to the base). Cores are attached with
 `casadm --try-add`, which only attaches a core the cache's metadata already knows, so a core removed with `casadm -R`
-comes back into the conf but not into the cache. What does go wrong: (a) cores the override *added* are missing from
+comes back into the conf but not into the cache; if its device appears before the cache loads, Open CAS keeps it in
+the core pool (`casadm -L`: `Detached`) and holds it open until `casadm --remove-detached -d <device>`. What does go wrong: (a) cores the override *added* are missing from
 the conf, so if their device appears after the cache loaded nothing attaches them (cache Incomplete, the OSD on it stays
 down); (b) `raw-devices` and LVM's `global_filter` fall back to the base, so only `use_devicesfile=1` and `scan_lvs=0`
 keep LVM off such raw cores; (c) a non-lazy base core the override removed makes `casctl settle` wait up to

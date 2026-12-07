@@ -156,6 +156,7 @@ pkgs.testers.runNixOSTest {
     with subtest("casadm and the module report the fork tag's build number"):
         machine.succeed("casadm -V -o csv | grep -F '${(import ../pkgs/open-cas/common.nix).casVersion}'")
         machine.succeed("grep -Fx '${(import ../pkgs/open-cas/common.nix).casVersion}' /sys/module/cas_cache/version")
+        print("cas_cache srcversion:", machine.succeed("cat /sys/module/cas_cache/srcversion").strip())
 
     with subtest("cache is created from the config"):
         out = machine.succeed("casadm -L")

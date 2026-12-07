@@ -26,7 +26,8 @@ of ADR 2 stay: a switch restarts or stops none of the cache units, and `open-cas
   hand with `casadm`), never by a switch.
 - Entries the base later satisfies are pruned at the next apply, so the file shrinks as the repository catches up.
 - A rejected override at a reboot renders the base. Cores the override removed return to the conf but not to the cache
-  (`casadm --try-add` only attaches cores the cache's metadata knows). Cores it added are missing from the conf, so one
+  (`casadm --try-add` only attaches cores the cache's metadata knows; one seen before the cache loads stays in the core pool,
+  held open, until `casadm --remove-detached`). Cores it added are missing from the conf, so one
   whose device shows up after the cache loaded is not attached; LVM's filter falls back to the base; `casctl settle` may
   wait for a removed non-lazy core. For a switch, a pre-switch check (`opencas-config check` against the new
   `declared.json`, `system.preSwitchChecks`, bypass `NIXOS_NO_CHECK=1`) refuses a base that conflicts with the override.
