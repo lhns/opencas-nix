@@ -153,6 +153,10 @@ pkgs.testers.runNixOSTest {
     with subtest("sequential cutoff is applied from the config"):
         check_seq_cutoff()
 
+    with subtest("casadm and the module report the fork tag's build number"):
+        machine.succeed("casadm -V -o csv | grep -F '${(import ../pkgs/open-cas/common.nix).casVersion}'")
+        machine.succeed("grep -Fx '${(import ../pkgs/open-cas/common.nix).casVersion}' /sys/module/cas_cache/version")
+
     with subtest("cache is created from the config"):
         out = machine.succeed("casadm -L")
         print(out)
