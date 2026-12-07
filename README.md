@@ -2,7 +2,7 @@
 
 [Open CAS](https://github.com/lhns/open-cas-linux) block caching for NixOS: the kernel module, `casadm`/`casctl`, udev
 rules and units, and a NixOS module that generates `/etc/opencas/opencas.conf` from options. It builds the
-[lhns fork](https://github.com/lhns/open-cas-linux), which adds a per-IO-class cache mode, flush skipping and bio coalescing (tag `v26.03.3+mode.6`), pinned as the
+[lhns fork](https://github.com/lhns/open-cas-linux), which adds a per-IO-class cache mode, flush skipping and bio coalescing (tag `v26.03.3+mode.7`), pinned as the
 `open-cas-src` input. Decisions are in [`docs/adr/`](docs/adr).
 
 Originally part of [lhns/ceph-nix](https://github.com/lhns/ceph-nix), which now consumes it as a flake input.
