@@ -1038,6 +1038,9 @@ in
       after = [ "open-cas.service" ] ++ renderUnit;
       wants = renderUnit;
       wantedBy = [ "multi-user.target" ];
+      # A restart of open-cas.service (the recovery after a late cache) restarts this too, after it: a cache loaded
+      # late has none of the settings a load does not keep, and the boot run skipped it.
+      partOf = [ "open-cas.service" ];
       # The /etc sources are constant /run paths with the override; these cover every input.
       restartTriggers = [
         declaredJson

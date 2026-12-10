@@ -31,6 +31,9 @@ pkgs.testers.runNixOSTest {
         caches."1" = {
           device = cacheDev;
           mode = "wt";
+          # set only by opencas-apply: shows it ran again for the late cache
+          extraFlags.cleaning_policy = "alru";
+          cleaningAlru.wakeUp = 7;
           cores = [
             {
               id = 1;
@@ -101,6 +104,10 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl is-active open-cas.service")
         machine.succeed("casadm -L -o csv | grep -E '^cache,1,.*Running'")
         machine.succeed("casadm -L -o csv | grep -E '^core,1,.*Active'")
+        # opencas-apply is PartOf open-cas.service: it ran again and configured the late cache
+        machine.wait_until_succeeds("systemctl is-active opencas-apply.service", timeout=60)
+        machine.succeed("casadm --get-param --name cleaning --cache-id 1 --output-format csv | grep -F alru")
+        machine.succeed("casadm --get-param --name cleaning-alru --cache-id 1 --output-format csv | grep -Fx 'Wake up time [s],7'")
         machine.succeed("systemctl start consumer.service")
         machine.succeed("systemctl is-active consumer.service")
   '';
