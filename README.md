@@ -95,7 +95,9 @@ non-lazy core is missing, the host still comes up with network and SSH:
 - LVM never sees the raw cores (devices file, `scan_lvs = 0`, the filter), so a VG on a cas device stays inactive while
   its cache is missing.
 - Once the device is back: `systemctl restart open-cas.service` (udev usually loads the cache on hotplug already; the
-  restart settles again and marks the unit active), then start the consumers (for Ceph: `systemctl start ceph.target`).
+  restart settles again and marks the unit active), then start the skipped consumers by name: a start of their target
+  does not pull them in again while the target is active. An `ExecStartPost=` on `open-cas.service` that starts the
+  units with `Result=exec-condition` does this by itself (ceph-hosts does so for its OSDs).
 
 ### What `nixos-rebuild switch` does
 
