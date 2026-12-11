@@ -719,6 +719,19 @@ in
       '';
     };
 
+    sharedReadMissLock = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Sets the `cas_cache` module parameter `shared_read_miss_lock=1` (`boot.extraModprobeConfig`): a
+        read miss on a clean, mapped cache line takes the line lock shared instead of exclusive. false
+        emits nothing and behaves as the fork's v26.03.3+mode.7. The module reads the parameter when a
+        cache is started or loaded (RAM only, not persisted), so a change applies after the cache is
+        restarted or the host rebooted. Needs the fork from v26.03.3+mode.8; older builds ignore the
+        option with a kernel warning. Roll back by setting it to false and restarting the cache or rebooting.
+      '';
+    };
+
     shutdownAfter = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ "ceph.target" ];
@@ -810,6 +823,7 @@ in
 
     boot.extraModulePackages = [ cfg.kernelPackage ];
     boot.kernelModules = [ "cas_cache" ];
+    boot.extraModprobeConfig = lib.mkIf cfg.sharedReadMissLock "options cas_cache shared_read_miss_lock=1";
 
     services.udev.packages = [ cfg.package ];
     systemd.packages = [ cfg.package ];
