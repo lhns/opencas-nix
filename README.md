@@ -88,19 +88,20 @@ non-lazy core is missing, the host still comes up with network and SSH:
 - After 30 s the unit names what is missing on the console and in the journal (priority err): the cache id, its device
   path (the by-id link carries the serial) and the cas devices held back with their core devices, or the missing core.
   After `settleTimeout` (default 300 s) it says so again and fails.
-- A consumer of cas devices has to wait for it itself: `After=open-cas.service` plus
-  `ExecCondition=systemctl is-active --quiet open-cas.service`, so it is skipped (not failed, no restart loop) while the
-  caches are incomplete. Not `Requires=`: a restart of `open-cas.service` would then restart the consumers too. A
-  filesystem on a cas device needs `x-systemd.requires=open-cas.service` (and `nofail` if boot must not depend on it).
+- A consumer of cas devices checks its own devices ([ADR 5](docs/adr/0005-consumers-check-their-own-cores.md)): at
+  each start, every core under it must be `Active` in `casadm -L` (and none of its devices a raw cache or core,
+  `opencas-config raw-devices`). If not, skip the start (`ExecCondition`, so the start job ends at once) and let a
+  separate unit, `PartOf=` the consumer, poll and start it once the check passes. Don't wait inside the start job: a
+  unit ordered before a target would hold the target and `multi-user.target`, and every synchronous `systemctl start`
+  of it. A filesystem on a cas device needs `x-systemd.requires=open-cas.service` (and `nofail` if boot must not
+  depend on it).
+- Runtime only loads caches (`casadm --start-cache --load`, never `--force`). A blank or wiped device in a cache's place
+  stays unloaded, and the cores of a missing cache, like an Inactive core of an Incomplete cache, have no cas device.
 - LVM never sees the raw cores (devices file, `scan_lvs = 0`, the filter), so a VG on a cas device stays inactive while
   its cache is missing.
-- Once the device is back: `systemctl restart open-cas.service` (udev usually loads the cache on hotplug already; the
-  restart settles again and marks the unit active). `opencas-apply.service` is `PartOf=` it, so it runs again and sets
-  the late cache's IO classes, policies and parameters (the boot run skipped that cache). Then start the skipped
-  consumers by name: a start of their target
-  does not pull them in again while the target is active. An `ExecStartPost=` on `open-cas.service` can do this by
-  itself if the condition records what it skipped (`Result=exec-condition` does not survive a daemon-reload);
-  a downstream host config does so for its Ceph OSDs.
+- When the device comes back, udev loads the cache and attaches the cores. Consumers built as above start by
+  themselves. `systemctl restart open-cas.service` is optional: it marks the unit active again and re-runs
+  `opencas-apply` (`PartOf=`) for the late cache.
 
 ### What `nixos-rebuild switch` does
 
