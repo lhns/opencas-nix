@@ -48,6 +48,7 @@
       checks.${system} = {
         opencas = import ./nix/tests/opencas.nix { inherit pkgs self; };
         override = import ./nix/tests/override.nix { inherit pkgs self; };
+        missing-cache = import ./nix/tests/missing-cache.nix { inherit pkgs self; };
         opencas-config-unit =
           pkgs.runCommand "opencas-config-unit"
             {
