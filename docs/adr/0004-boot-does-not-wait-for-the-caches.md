@@ -1,6 +1,6 @@
 # 4. Boot does not wait for the caches; consumers gate themselves
 
-Status: Accepted (2026-12)
+Status: Accepted (2026-12). Consumer guidance superseded by [ADR 5](0005-consumers-check-their-own-cores.md).
 
 ## Context
 
