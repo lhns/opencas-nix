@@ -76,6 +76,11 @@ signature (a marker in `/var/lib/opencas` prevents ever formatting it again); wi
 - `shutdownAfter` (default `[ "ceph.target" ]`): units stopped before the caches at shutdown. `open-cas-shutdown.service`
   runs after them, deactivates every VG that has a PV on a cas device and then `casctl stop`. Add any other consumer of
   a cas device.
+- `sharedReadMissLock` (default false) writes `options cas_cache shared_read_miss_lock=1` into the modprobe config. The
+  fork then lets a read miss on a clean, mapped cache line take the line lock shared. The module reads the parameter when a
+  cache is started or loaded and keeps it in RAM only, so a change applies at the next cache start or reboot; false emits
+  nothing and behaves as `v26.03.3+mode.7`. Needs the fork from `v26.03.3+mode.8`; older builds ignore the option with a
+  kernel warning. Rollback: set it to false and restart the cache (or reboot).
 - `applyOnSwitch` (default true), see below.
 
 ### What `nixos-rebuild switch` does
