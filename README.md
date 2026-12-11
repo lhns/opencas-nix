@@ -195,8 +195,9 @@ comes back into the conf but not into the cache; if its device appears before th
 the core pool (`casadm -L`: `Detached`) and holds it open until `casadm --remove-detached -d <device>`. What does go wrong: (a) cores the override *added* are missing from
 the conf, so if their device appears after the cache loaded nothing attaches them (cache Incomplete, the OSD on it stays
 down); (b) `raw-devices` and LVM's `global_filter` fall back to the base, so only `use_devicesfile=1` and `scan_lvs=0`
-keep LVM off such raw cores; (c) a non-lazy base core the override removed makes `casctl settle` wait up to
-`settleTimeout`. Fix or delete the file before rebooting.
+keep LVM off such raw cores; (c) a non-lazy base core the override removed makes settle wait up to
+`settleTimeout` and then fail `open-cas.service` (boot goes on), unless udev parked the core in the core pool. Fix or
+delete the file before rebooting.
 
 Pre-switch check: with the override enabled, `system.preSwitchChecks.opencas-override` runs
 `opencas-config check --declared <the new declared.json>` before every `switch-to-configuration` action (switch, boot,

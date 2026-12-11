@@ -221,11 +221,23 @@ pkgs.testers.runNixOSTest {
         assert status == 2 and out.startswith("refused: [override-invalid]"), (status, out)
         assert machine.succeed("cat " + OVERRIDE) == "garbage\n"
 
-        reboot()
+        machine.shutdown()
+        machine.start()
+        machine.wait_for_unit("multi-user.target")
         # the base boots and its conf has core 1 again (the reboot hazard of a rejected override);
-        # boot only re-attaches cores the cache still knows, and core 1 was removed with casadm -R
+        # boot only re-attaches cores the cache still knows, and core 1 was removed with casadm -R.
+        # Whether settle then succeeds depends on udev: if its loader parked core 1 in the core pool,
+        # it counts as present; if not, settle names it and fails after settleTimeout. Boot goes on
+        # either way.
+        machine.wait_until_succeeds(
+            '[ "$(systemctl show -p ActiveState --value open-cas.service)" != activating ]', timeout=300
+        )
+        if machine.execute("systemctl is-failed open-cas.service")[0] == 0:
+            journal = machine.succeed("journalctl -b -u open-cas.service -o cat --no-pager")
+            assert "core 1 of cache 1: device " + CORE1 in journal, journal
+        else:
+            machine.succeed("systemctl is-active open-cas.service")
         machine.succeed("systemctl is-failed opencas-render.service")
-        machine.succeed("systemctl is-active open-cas.service")
         machine.succeed("casadm -L -o csv | grep -E '^cache,1,.*Running'")
         assert "1	1	" + CORE1 in conf(), conf()
         assert effective()["override"]["status"] == "rejected", effective()["override"]
