@@ -100,7 +100,7 @@ non-lazy core is missing, the host still comes up with network and SSH:
   consumers by name: a start of their target
   does not pull them in again while the target is active. An `ExecStartPost=` on `open-cas.service` can do this by
   itself if the condition records what it skipped (`Result=exec-condition` does not survive a daemon-reload);
-  ceph-hosts does so for its OSDs.
+  a downstream host config does so for its Ceph OSDs.
 
 ### What `nixos-rebuild switch` does
 

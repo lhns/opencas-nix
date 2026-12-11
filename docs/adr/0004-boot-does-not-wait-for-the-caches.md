@@ -5,7 +5,7 @@ Status: Accepted (2026-12)
 ## Context
 
 Upstream's `open-cas.service` is `Before=` and `RequiredBy=` `local-fs-pre.target` and `local-fs.target`, with
-`OnFailure=emergency.target` (`isolate`), and `casctl settle` waits up to 1780 s. In a lab test (ceph-ops L8) a missing
+`OnFailure=emergency.target` (`isolate`), and `casctl settle` waits up to 1780 s. In a lab test a missing
 cache device held the whole boot for 29 min 43 s with no network or SSH and no message. Then the host went to
 emergency mode with a locked root, so only a power cycle got it back. That protects filesystems mounted from cas
 devices, but on a Ceph host nothing in fstab uses them: the only consumers are the OSDs.
