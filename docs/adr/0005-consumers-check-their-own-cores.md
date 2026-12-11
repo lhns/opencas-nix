@@ -9,7 +9,7 @@ ADR 4 let consumers gate on `open-cas.service` being active. A lab test with a d
 problems with that:
 
 - **Too coarse:** one missing cache held every consumer on the host.
-- **Blind to cores:** a missing lazy core does not fail settle, so the gate passed. Production configs make every core
+- **Blind to cores:** a missing lazy core does not fail settle, so the gate passed. Configs often make every core
   lazy.
 - **Recovery needed bookkeeping:** a restart of the unit, plus records of what was skipped. `Result=exec-condition`
   does not survive a daemon-reload, and a start of an already active target does not pull its skipped units in again.
