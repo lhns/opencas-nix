@@ -158,8 +158,8 @@ pkgs.testers.runNixOSTest {
         machine.succeed("grep -Fx '${(import ../pkgs/open-cas/common.nix).casVersion}' /sys/module/cas_cache/version")
         print("cas_cache srcversion:", machine.succeed("cat /sys/module/cas_cache/srcversion").strip())
 
-    with subtest("shared_read_miss_lock is off unless sharedReadMissLock is set"):
-        machine.succeed("grep -Fx 0 /sys/module/cas_cache/parameters/shared_read_miss_lock")
+    with subtest("shared_read_miss_lock is on by default and no modprobe line is generated"):
+        machine.succeed("grep -Fx 1 /sys/module/cas_cache/parameters/shared_read_miss_lock")
         machine.fail("cat /etc/modprobe.d/*.conf | grep shared_read_miss_lock")
 
     with subtest("cache is created from the config"):

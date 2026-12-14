@@ -37,6 +37,8 @@ pkgs.testers.runNixOSTest {
           driveConfig.deviceExtraOpts.serial = "OCCORE2";
         }
       ];
+      # The documented emergency off for the fork's default-on shared read-miss lock.
+      boot.extraModprobeConfig = "options cas_cache shared_read_miss_lock=0";
       # The base render, to compare /etc with (the override build has no store link to it).
       environment.etc."opencas-base".source = config.services.opencas.generatedEtc;
       services.opencas = {
@@ -45,7 +47,6 @@ pkgs.testers.runNixOSTest {
         settleTimeout = 120;
         shutdownWaitTimeout = 3;
         runtimeOverrideFile = "/var/lib/opencas/override.json";
-        sharedReadMissLock = true;
         caches."1" = {
           device = "/dev/disk/by-id/virtio-OCCACHE";
           mode = "wb";
@@ -123,9 +124,9 @@ pkgs.testers.runNixOSTest {
     boot()
     machine.wait_for_unit("opencas-apply.service")
 
-    with subtest("sharedReadMissLock sets the module parameter"):
-        machine.succeed("grep -Fx 'options cas_cache shared_read_miss_lock=1' /etc/modprobe.d/nixos.conf")
-        machine.succeed("grep -Fx 1 /sys/module/cas_cache/parameters/shared_read_miss_lock")
+    with subtest("the documented emergency off is honoured"):
+        machine.succeed("grep -Fx 'options cas_cache shared_read_miss_lock=0' /etc/modprobe.d/nixos.conf")
+        machine.succeed("grep -Fx 0 /sys/module/cas_cache/parameters/shared_read_miss_lock")
 
     with subtest("base only: /etc is the base render and nothing is overridden"):
         machine.succeed("cmp /etc/opencas/opencas.conf " + BASE_CONF)

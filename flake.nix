@@ -5,9 +5,9 @@
 
   # The fork adds a per-IO-class cache mode, flush skipping and bio coalescing; OCF is a submodule.
   inputs.open-cas-src = {
-    # TEMPORARY: the feature branch commit with shared_read_miss_lock; becomes
+    # TEMPORARY: the feature branch commit with shared_read_miss_lock on by default; becomes
     # ?ref=refs/tags/v26.03.3%2Bmode.8&submodules=1 once that tag exists.
-    url = "git+https://github.com/lhns/open-cas-linux?ref=refs/heads/feat/shared-read-miss-lock&rev=49dcaa1ab685c0dc681509aee125eb5ae7029721&submodules=1";
+    url = "git+https://github.com/lhns/open-cas-linux?ref=refs/heads/feat/shared-read-miss-lock&rev=703079b11676887a79869d027104433705f2576e&submodules=1";
     flake = false;
   };
 
