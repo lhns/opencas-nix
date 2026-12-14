@@ -629,6 +629,100 @@ let
       done
     done
   '';
+
+  # `casctl settle` with messages: after 30 s it names the caches and cores still
+  # missing (journal and console, priority err), and again when it gives up. Success is decided
+  # from the live state at the end, not from wait_for_startup's last list (which can be stale when
+  # the deadline passes during a slow load). Unlike casctl it fails when the config cannot be read.
+  settleScript = pkgs.writeScript "opencas-settle" ''
+    #!${pkgs.python3}/bin/python3
+    import os
+    import sys
+    import time
+    sys.path.insert(0, "${cfg.package}/lib/opencas")
+    import opencas
+
+    TIMEOUT = ${toString cfg.settleTimeout}
+    NOTICE = min(30, TIMEOUT)
+    INTERVAL = 5
+    RECOVER = "once the device is back: systemctl restart open-cas.service"
+
+
+    def log(msg):
+        # <3>: priority err in the journal; StandardError=journal+console shows it on the console too
+        print(f"<3>open-cas: {msg}", file=sys.stderr, flush=True)
+
+
+    try:
+        config = opencas.cas_config.from_file(opencas.cas_config.default_location, allow_incomplete=True)
+    except Exception as e:
+        log(f"cannot read {opencas.cas_config.default_location}: {e}")
+        sys.exit(1)
+
+
+    def missing():
+        try:
+            devs = opencas._get_uninitialized_devices(config)
+        except Exception as e:
+            log(f"cannot read the Open CAS state: {e}")
+            return None
+        return [d for d in devs if not d.is_lazy()]
+
+
+    def state(dev):
+        return "is not present" if not os.path.exists(dev.device) else "is present but not loaded"
+
+
+    def describe(devs):
+        lines = []
+        caches = sorted(d.cache_id for d in devs if isinstance(d, opencas.cas_config.cache_config))
+        for cid in caches:
+            cache = config.caches[cid]
+            cores = [c for c in config.cores if c.cache_id == cid]
+            held = ", ".join(f"cas{cid}-{c.core_id} (core {c.device})" for c in cores) or "none"
+            lines.append(f"cache {cid}: device {cache.device} {state(cache)}; cas devices held back: {held}")
+        for d in devs:
+            if isinstance(d, opencas.cas_config.core_config) and d.cache_id not in caches:
+                lines.append(f"core {d.core_id} of cache {d.cache_id}: device {d.device} {state(d)}; cas{d.cache_id}-{d.core_id} held back")
+        return lines
+
+
+    deadline = time.monotonic() + TIMEOUT
+    notice_at = time.monotonic() + NOTICE
+    noticed = False
+    while True:
+        until = deadline if noticed else min(notice_at, deadline)
+        try:
+            opencas.wait_for_startup(max(1, int(until - time.monotonic())), INTERVAL)
+        except Exception as e:
+            log(f"settle: {e}")
+            time.sleep(INTERVAL)
+        left = missing()
+        if left == []:
+            if noticed:
+                log("all caches and cores are up now")
+            sys.exit(0)
+        if time.monotonic() >= deadline:
+            break
+        if not noticed and time.monotonic() >= notice_at:
+            noticed = True
+            log(f"still waiting (up to {TIMEOUT} s in all) for:")
+            for line in describe(left or []):
+                log(line)
+
+    log(f"gave up after {TIMEOUT} s; open-cas.service fails and units that need it stay stopped. Missing:")
+    for line in describe(left or []):
+        log(line)
+    log(RECOVER)
+    sys.exit(1)
+  '';
+
+  # Only open-cas-shutdown.service from the package: the module defines open-cas.service itself,
+  # because upstream's ties boot to it (Before=/RequiredBy=local-fs.target, OnFailure=emergency.target)
+  # and drop-ins cannot remove dependencies.
+  shutdownUnit = pkgs.runCommand "open-cas-shutdown-unit" { } ''
+    install -Dm644 ${cfg.package}/lib/systemd/system/open-cas-shutdown.service -t $out/lib/systemd/system
+  '';
 in
 {
   options.services.opencas = {
@@ -703,7 +797,7 @@ in
         With a path, `/etc/opencas/opencas.conf` and the IO class CSVs link to a render in
         `/run/opencas`, made by `opencas-render.service` before the caches load and by
         `opencas-apply.service` on every run. Absolute, not under `/etc` or `/nix/store`, and on the
-        root filesystem (the render runs before `local-fs-pre.target`). See the README.
+        root filesystem (the render runs early in boot, without waiting for local-fs.target). See the README.
       '';
     };
 
@@ -768,8 +862,14 @@ in
 
     settleTimeout = lib.mkOption {
       type = lib.types.ints.positive;
-      default = 1780;
-      description = "Seconds open-cas.service waits for all configured caches and cores at boot.";
+      default = 300;
+      description = ''
+        Seconds open-cas.service waits at boot for all configured caches and non-lazy cores. After
+        30 s it names what is still missing on the console and in the journal; after the timeout it
+        fails. Boot goes on either way (the unit is not ordered before local-fs.target or
+        sysinit.target); only units that order themselves after open-cas.service and check it wait
+        or stay stopped. Raise it if loading the largest cache takes longer.
+      '';
     };
   };
 
@@ -812,7 +912,7 @@ in
     boot.kernelModules = [ "cas_cache" ];
 
     services.udev.packages = [ cfg.package ];
-    systemd.packages = [ cfg.package ];
+    systemd.packages = [ shutdownUnit ];
     environment.systemPackages = [
       cfg.package
       opencasConfig
@@ -850,13 +950,19 @@ in
       }
     ) (lib.filterAttrs (_: c: c.ioClasses != null) cfg.caches);
 
+    # Defined here in full (upstream's unit is not installed, see shutdownUnit). Nothing at boot
+    # waits for it: no Before=/RequiredBy= local-fs.target and no OnFailure=emergency.target, so a
+    # missing cache leaves the host reachable. Consumers of cas devices order themselves after it
+    # and check that it is active (README).
     systemd.services.open-cas = {
-      overrideStrategy = "asDropinIfExists";
-      requiredBy = [
-        "local-fs.target"
-        "local-fs-pre.target"
-      ];
-      after = [ "systemd-modules-load.service" ] ++ renderUnit;
+      description = "opencas initialization service";
+      unitConfig.DefaultDependencies = false;
+      wantedBy = [ "multi-user.target" ];
+      after = [
+        "systemd-modules-load.service"
+        "systemd-remount-fs.service"
+      ]
+      ++ renderUnit;
       # Wants, never Requires: a broken override must not keep the caches from loading.
       wants = renderUnit;
       # A switch must never touch the running caches: no restart, no stop (also not when the
@@ -864,11 +970,20 @@ in
       restartIfChanged = false;
       stopIfChanged = false;
       unitConfig."X-StopOnRemoval" = false;
-      serviceConfig.ExecStartPre = "-${releaseRawDevices}";
-      serviceConfig.ExecStart = [
-        ""
-        "${cfg.package}/bin/casctl settle --timeout ${toString cfg.settleTimeout} --interval 5"
+      # what the casctl wrapper puts on PATH for opencas.py
+      path = [
+        pkgs.util-linux
+        pkgs.systemd
       ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStartPre = "-${releaseRawDevices}";
+        ExecStart = settleScript;
+        StandardError = "journal+console";
+        # the settle loop ends by itself; this only catches a hung casadm or udevadm settle
+        TimeoutStartSec = cfg.settleTimeout + 300;
+      };
     };
 
     # An active LV on a cas device keeps the cache open, so `casctl stop` fails and the cache comes back
@@ -923,6 +1038,9 @@ in
       after = [ "open-cas.service" ] ++ renderUnit;
       wants = renderUnit;
       wantedBy = [ "multi-user.target" ];
+      # A restart of open-cas.service (the recovery after a late cache) restarts this too, after it: a cache loaded
+      # late has none of the settings a load does not keep, and the boot run skipped it.
+      partOf = [ "open-cas.service" ];
       # The /etc sources are constant /run paths with the override; these cover every input.
       restartTriggers = [
         declaredJson

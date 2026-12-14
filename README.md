@@ -13,7 +13,7 @@ Originally part of [lhns/ceph-nix](https://github.com/lhns/ceph-nix), which now 
 - `overlays.default`: `pkgs.open-cas` (userspace) and `open-cas` in every `linuxPackages` set (kernel module).
 - `packages.{open-cas, open-cas-kmod, default}`: userspace and the module for the default kernel.
 - `nixosModules.{opencas, default}`: `services.opencas`; the module adds the overlay itself.
-- `checks`: `opencas` and `override` (VM tests), `opencas-config-unit`, `open-cas-kmod-*` (5.10, 5.15, 6.1, 6.6, 6.12, 6.18), `formatting`.
+- `checks`: `opencas`, `override` and `missing-cache` (VM tests), `opencas-config-unit`, `open-cas-kmod-*` (5.10, 5.15, 6.1, 6.6, 6.12, 6.18), `formatting`.
 
 ## Usage
 
@@ -81,6 +81,32 @@ signature (a marker in `/var/lib/opencas` prevents ever formatting it again); wi
   then rebuild and reboot (or stop and load the caches). It is read at cache start/load only; it is not a tuning knob.
 - `applyOnSwitch` (default true), see below.
 
+### Boot and a missing cache
+
+`open-cas.service` (defined by the module; upstream's unit is not installed) loads the caches and attaches the cores
+early in boot, but nothing in the boot path waits for it ([ADR 4](docs/adr/0004-boot-does-not-wait-for-the-caches.md)):
+it is not ordered before or required by `local-fs.target`, and has no `OnFailure=emergency.target`. If a cache or a
+non-lazy core is missing, the host still comes up with network and SSH:
+
+- After 30 s the unit names what is missing on the console and in the journal (priority err): the cache id, its device
+  path (the by-id link carries the serial) and the cas devices held back with their core devices, or the missing core.
+  After `settleTimeout` (default 300 s) it says so again and fails.
+- A consumer of cas devices checks its own devices ([ADR 5](docs/adr/0005-consumers-check-their-own-cores.md)): at
+  each start, every core under it must be `Active` in `casadm -L` (and none of its devices a raw cache or core,
+  `opencas-config raw-devices`). If not, skip the start (`ExecCondition`, so the start job ends at once) and let a
+  separate unit, `PartOf=` the consumer, poll and start it once the check passes. Don't wait inside the start job: a
+  unit ordered before a target would hold the target and `multi-user.target`, and every synchronous `systemctl start`
+  of it. A filesystem on a cas device needs `x-systemd.requires=open-cas.service` (and `nofail` if boot must not
+  depend on it).
+- Runtime only loads caches (`casadm --start-cache --load`, never `--force`). A blank or wiped device in a cache's place
+  stays unloaded, and the cores of a missing cache, like an Inactive core of an Incomplete cache, have no cas device.
+- LVM never sees the raw cores (devices file, `scan_lvs = 0`, the filter), so a VG on a cas device stays inactive while
+  its cache is missing.
+- When the device comes back, udev loads the cache and attaches the cores. Consumers built as above start by
+  themselves. The late cache still needs the settings a load does not keep (ALRU parameters, seq-cutoff, IO classes):
+  restart `opencas-apply.service`, e.g. from the waiting unit before it starts the consumer, or restart
+  `open-cas.service`, which also marks it active again (`opencas-apply` is `PartOf=` it).
+
 ### What `nixos-rebuild switch` does
 
 Nix owns `/etc/opencas/opencas.conf` and the IO class CSVs (with `runtimeOverrideFile`, Nix plus the override, see below). A switch never stops, formats, initializes or detaches a
@@ -116,7 +142,7 @@ reads back, and the new IO class modes and flush-skip value are applied.
 
 `services.opencas.runtimeOverrideFile` (default null, e.g. `"/var/lib/opencas/override.json"`) lets a host change cores
 and IO classes without a rebuild ([ADR 3](docs/adr/0003-runtime-override-of-the-config.md)). The path is absolute, not
-under `/etc` or `/nix/store`, and **on the root filesystem** (the render runs before `local-fs-pre.target`); a tmpfiles
+under `/etc` or `/nix/store`, and **on the root filesystem** (the render runs early in boot, before `open-cas.service` and without waiting for `local-fs.target`); a tmpfiles
 rule creates its directory. `services.opencas.generatedEtc` (read-only) is the base alone, rendered at build time:
 `opencas/opencas.conf`, the CSVs at their /etc-relative paths and `effective.json`. It exists with or without the
 override; read it instead of `environment.etc`.
@@ -174,8 +200,9 @@ comes back into the conf but not into the cache; if its device appears before th
 the core pool (`casadm -L`: `Detached`) and holds it open until `casadm --remove-detached -d <device>`. What does go wrong: (a) cores the override *added* are missing from
 the conf, so if their device appears after the cache loaded nothing attaches them (cache Incomplete, the OSD on it stays
 down); (b) `raw-devices` and LVM's `global_filter` fall back to the base, so only `use_devicesfile=1` and `scan_lvs=0`
-keep LVM off such raw cores; (c) a non-lazy base core the override removed makes `casctl settle` wait up to
-`settleTimeout`. Fix or delete the file before rebooting.
+keep LVM off such raw cores; (c) a non-lazy base core the override removed makes settle wait up to
+`settleTimeout` and then fail `open-cas.service` (boot goes on), unless udev parked the core in the core pool. Fix or
+delete the file before rebooting.
 
 Pre-switch check: with the override enabled, `system.preSwitchChecks.opencas-override` runs
 `opencas-config check --declared <the new declared.json>` before every `switch-to-configuration` action (switch, boot,
