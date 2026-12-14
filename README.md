@@ -76,9 +76,6 @@ signature (a marker in `/var/lib/opencas` prevents ever formatting it again); wi
 - `shutdownAfter` (default `[ "ceph.target" ]`): units stopped before the caches at shutdown. `open-cas-shutdown.service`
   runs after them, deactivates every VG that has a PV on a cas device and then `casctl stop`. Add any other consumer of
   a cas device.
-- Shared read-miss lock: from `v26.03.3+mode.8` the fork's `cas_cache` parameter `shared_read_miss_lock` defaults to 1, so the
-  module enables it without any option. Emergency off: `boot.extraModprobeConfig = "options cas_cache shared_read_miss_lock=0";`,
-  then rebuild and reboot (or stop and load the caches). It is read at cache start/load only; it is not a tuning knob.
 - `applyOnSwitch` (default true), see below.
 
 ### Boot and a missing cache
