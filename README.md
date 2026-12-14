@@ -100,8 +100,9 @@ non-lazy core is missing, the host still comes up with network and SSH:
 - LVM never sees the raw cores (devices file, `scan_lvs = 0`, the filter), so a VG on a cas device stays inactive while
   its cache is missing.
 - When the device comes back, udev loads the cache and attaches the cores. Consumers built as above start by
-  themselves. `systemctl restart open-cas.service` is optional: it marks the unit active again and re-runs
-  `opencas-apply` (`PartOf=`) for the late cache.
+  themselves. The late cache still needs the settings a load does not keep (ALRU parameters, seq-cutoff, IO classes):
+  restart `opencas-apply.service`, e.g. from the waiting unit before it starts the consumer, or restart
+  `open-cas.service`, which also marks it active again (`opencas-apply` is `PartOf=` it).
 
 ### What `nixos-rebuild switch` does
 

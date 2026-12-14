@@ -33,7 +33,7 @@ that target, and `multi-user.target`, as long as it waits, and so does any calle
 
 - One missing cache or core holds only its own consumers. A cache or core that comes back (hotplug, udev load) needs
   no command.
-- `open-cas.service` is boot wait and reporting. Restarting it re-settles and re-runs `opencas-apply` (`PartOf=`), but
-  is not needed for recovery.
+- `open-cas.service` is boot wait and reporting; recovery does not depend on its state. A late cache still needs
+  `opencas-apply` to run again (the waiting unit can restart it before starting its consumer).
 - Consumers that order themselves `After=open-cas.service` still start only after settle: seconds normally, up to
   `settleTimeout` with a cache missing.
