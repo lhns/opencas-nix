@@ -248,9 +248,15 @@ pkgs.testers.runNixOSTest {
         # is only recorded (the log of casadm -L below), not asserted
         assert "OCCORE2" not in conf(), conf()
         print(machine.succeed("casadm -L"))
-        # back to the state the next subtests expect: no core attached
+        # back to the state the next subtests expect: no core 2, and the base's core 1 attached with
+        # open-cas.service active (a failed unit would make every later switch exit 4)
         machine.execute("casadm -F -i 1; casadm -R -i 1 -j 2")
         machine.fail("casadm -L -o csv | grep -E '^core,2,'")
+        machine.execute("casadm --remove-detached --device " + CORE1)
+        machine.succeed("casadm -L -o csv | grep -E '^core,1,.*Active' || casadm -A -i 1 -j 1 -d " + CORE1)
+        machine.succeed("systemctl restart open-cas.service")
+        machine.succeed("systemctl is-active open-cas.service")
+        machine.succeed("casadm -L -o csv | grep -E '^core,1,.*Active'")
 
         # fixed by deleting the file
         machine.succeed("rm " + OVERRIDE)
