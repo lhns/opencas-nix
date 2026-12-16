@@ -5,7 +5,7 @@
 
   # The fork adds a per-IO-class cache mode, flush skipping and bio coalescing; OCF is a submodule.
   inputs.open-cas-src = {
-    url = "git+https://github.com/lhns/open-cas-linux?ref=refs/tags/v26.03.3%2Bmode.9&submodules=1";
+    url = "git+https://github.com/lhns/open-cas-linux?ref=refs/heads/feat/mode10&rev=eabdc5e02d168e38b4baef5e4c1d9763c5fc3e3d&submodules=1";
     flake = false;
   };
 
