@@ -19,18 +19,17 @@
     "open-cas-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1797445678,
+        "lastModified": 1797513684,
         "narHash": "sha256-PueVG75V4zZq9fnHEkaKVhSXnfLF35fx9aUZzvvvWXo=",
-        "ref": "refs/heads/feat/mode10",
-        "rev": "0b51708e6535feceb8ef02d71a789ec9ae08c479",
-        "revCount": 2876,
+        "ref": "refs/tags/v26.03.3+mode.10",
+        "rev": "eb59f7b35cedda170ed67c159c0e3bb50f5beb38",
+        "revCount": 2878,
         "submodules": true,
         "type": "git",
         "url": "https://github.com/lhns/open-cas-linux"
       },
       "original": {
-        "ref": "refs/heads/feat/mode10",
-        "rev": "0b51708e6535feceb8ef02d71a789ec9ae08c479",
+        "ref": "refs/tags/v26.03.3+mode.10",
         "submodules": true,
         "type": "git",
         "url": "https://github.com/lhns/open-cas-linux"
