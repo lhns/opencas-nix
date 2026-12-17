@@ -1,7 +1,7 @@
 # 6. A cleaner that does not block foreground I/O
 
-Status: Proposed. Fork branch `feat/mode10` (OCF `feat/cleaner-nonblocking`); analysis in ceph-ops
-`analyses/opencas-cleaner-locking-2026-12-16.md`.
+Status: Accepted (2026-12). Fork tag `v26.03.3+mode.10` (eb59f7b3; OCF `lhns/mode` 9692ad56, the merge of
+`feat/cleaner-nonblocking`).
 
 ## Context
 
