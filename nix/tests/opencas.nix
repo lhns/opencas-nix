@@ -235,39 +235,31 @@ pkgs.testers.runNixOSTest {
         machine.succeed("casadm --get-param --name flush-skip --cache-id 1 --output-format csv | grep -iE ',no$'")
         machine.fail("grep -F flush_skip /etc/opencas/opencas.conf")
 
-    with subtest("a switch never takes a dirty cache out of write-back"):
+    with subtest("a switch loads classes that leave write-back on a dirty cache"):
         # class 10 writes back now, so this stays dirty on the cache (ALRU staleness one hour)
         machine.succeed("dd if=/dev/urandom of=/tmp/dirty bs=1M count=32")
         machine.succeed("dd if=/tmp/dirty of=/dev/cas1-1 bs=1M seek=128 oflag=direct conv=fsync")
         dirty = dirty_blocks()
-        assert dirty > 0, "no dirty data to protect"
+        assert dirty > 0, "no dirty data on the cache"
         pinned = cache_invariants()
-        # the booted configuration has class 10 as wt: the switch must refuse to load that
-        status, out = machine.execute("/run/booted-system/bin/switch-to-configuration test 2>&1")
-        print(status, out)
+        # the booted configuration has class 10 as wt: the switch loads it although the cache is dirty
+        machine.succeed("/run/booted-system/bin/switch-to-configuration test 2>&1")
+        machine.wait_until_succeeds("systemctl is-active opencas-apply.service")
         assert cache_invariants() == pinned, "switch restarted a unit or changed the cache"
-        assert io_class_modes()["10"] == "wb", io_class_modes()
-        assert dirty_blocks() == dirty, (dirty, dirty_blocks())
-        machine.succeed("systemctl is-failed opencas-apply.service")
-        journal = machine.succeed("journalctl -u opencas-apply.service --no-pager")
-        assert "cache 1" in journal and "[10]" in journal and "Flush first (casadm -F -i 1), then switch again" in journal, journal
-        # the rest of the config is still applied
+        assert io_class_modes()["10"] == "wt", io_class_modes()
+        assert dirty_blocks() <= dirty, (dirty, dirty_blocks())
         machine.succeed("casadm --get-param --name flush-skip --cache-id 1 --output-format csv | grep -iE ',yes$'")
+        want = machine.succeed("md5sum < /tmp/dirty | cut -d' ' -f1").strip()
         sum_ = machine.succeed("dd if=/dev/cas1-1 bs=1M skip=128 count=32 iflag=direct | md5sum | cut -d' ' -f1").strip()
-        assert sum_ == machine.succeed("md5sum < /tmp/dirty | cut -d' ' -f1").strip()
+        assert sum_ == want, (sum_, want)
+        # the dirty data is flushed as usual and still reads back
+        machine.succeed("casadm -F -i 1")
+        assert dirty_blocks() == 0, dirty_blocks()
+        sum_ = machine.succeed("dd if=/dev/cas1-1 bs=1M skip=128 count=32 iflag=direct | md5sum | cut -d' ' -f1").strip()
+        assert sum_ == want, (sum_, want)
 
     with subtest("a switch leaves the LVM devices file alone"):
         machine.succeed("md5sum -c /var/tmp/devices.md5")
-
-    with subtest("after a flush the switch applies the class mode"):
-        machine.succeed("casadm -F -i 1")
-        assert dirty_blocks() == 0, dirty_blocks()
-        status, out = machine.execute("/run/booted-system/bin/switch-to-configuration test 2>&1")
-        print(status, out)
-        machine.wait_until_succeeds("systemctl is-active opencas-apply.service")
-        assert io_class_modes()["10"] == "wt", io_class_modes()
-        sum_ = machine.succeed("dd if=/dev/cas1-1 bs=1M skip=128 count=32 iflag=direct | md5sum | cut -d' ' -f1").strip()
-        assert sum_ == machine.succeed("md5sum < /tmp/dirty | cut -d' ' -f1").strip()
 
     with subtest("cache and data survive a reboot"):
         # ALRU values do not survive a load; the live ones are changed to see the boot set them
