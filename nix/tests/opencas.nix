@@ -209,6 +209,9 @@ pkgs.testers.runNixOSTest {
 
     with subtest("flush skipping is always on"):
         machine.fail("grep -F flush_skip /etc/opencas/opencas.conf")
+        # The counters stay in -P. CSV, because the table wraps cells when stdout is no terminal.
+        header = machine.succeed("casadm -P -i 1 -o csv | head -1")
+        assert "Core flushes forwarded [Requests]" in header and "Core flushes skipped [Requests]" in header, header
 
     def cache_invariants():
         invocations = machine.succeed("systemctl show -p InvocationID open-cas.service opencas-init.service")
