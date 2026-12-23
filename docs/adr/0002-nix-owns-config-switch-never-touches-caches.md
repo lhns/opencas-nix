@@ -13,7 +13,7 @@ the package, kernel and core list.
 `/etc/opencas` is generated from options. The units that load, stop or initialize caches are never restarted or
 stopped by a switch (`restartIfChanged`, `stopIfChanged`, `X-StopOnRemoval` off). Boot loads only; initialization is
 limited to `opencas-init.service` (opt-in, blank devices, one-time marker) or a manual `casctl init`.
-`opencas-apply.service` re-applies the runtime-changeable settings (IO classes, policies, flush skip) to running caches.
+`opencas-apply.service` re-applies the runtime-changeable settings (IO classes, policies) to running caches.
 
 ## Consequences
 

@@ -126,15 +126,6 @@ let
         default = null;
         description = "Cache line size in KiB; null uses the casadm default.";
       };
-      flushSkip = lib.mkOption {
-        type = lib.types.bool;
-        default = false;
-        description = ''
-          Skip flushes to cores that received no write since their last flush
-          (`casadm --set-param --name flush-skip`). The switch lives in RAM only, so it is
-          written as `flush_skip=yes` and applied on every cache start, load and switch.
-        '';
-      };
       cleaningAlru = lib.mkOption {
         type = lib.types.nullOr (
           lib.types.submodule {
@@ -262,7 +253,6 @@ let
     inherit (c)
       mode
       cacheLineSize
-      flushSkip
       extraFlags
       lazyStartup
       ;
@@ -416,7 +406,7 @@ let
 
   # Re-applies the settings that are not part of the cache metadata, or that may have changed in
   # opencas.conf, to caches that are already running: IO classes, cleaning and promotion policy,
-  # ALRU and seq-cutoff parameters, the flush-skip switch. It is the one loader of IO class files
+  # ALRU and seq-cutoff parameters. It is the one loader of IO class files
   # (opencas.conf never names them). Never starts, stops or formats anything; skips caches that are
   # not up. A class leaving write-back needs no guard on a dirty cache: OCF keeps dirty data safe in
   # every mode (the cleaner flushes it, write-through keeps dirty sectors dirty, pass-through and
@@ -486,8 +476,6 @@ let
                     continue
                 for name, value in params.items():
                     casadm.set_param("seq-cutoff", cache_id=cid, core_id=core_id, **{name: value})
-            flush_skip = "yes" if cache.params.get("flush_skip") == "yes" else "no"
-            casadm.set_param("flush-skip", cache_id=cid, enabled=flush_skip)
         except casadm.CasadmError as e:
             print(f"opencas-apply: ERROR: cache {cid}: {e.result.stderr}", file=sys.stderr)
             failed = True
@@ -814,10 +802,6 @@ in
       ++ lib.mapAttrsToList (id: c: {
         assertion = lib.hasPrefix "/etc/" (ioClassPath id c);
         message = "services.opencas.caches.${id}.ioClassFile must be under /etc";
-      }) cfg.caches
-      ++ lib.mapAttrsToList (id: c: {
-        assertion = !(c.extraFlags ? flush_skip);
-        message = "services.opencas.caches.${id}: use the flushSkip option instead of extraFlags.flush_skip";
       }) cfg.caches
       ++ lib.optional overrideEnabled {
         assertion =
