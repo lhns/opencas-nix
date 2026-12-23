@@ -47,7 +47,6 @@ pkgs.testers.runNixOSTest {
             activityThreshold = 4000;
           };
           ioClassFile = "/etc/opencas/ioclass-config-ceph-1.csv";
-          ioClassFileInConf = false;
           cores = [
             {
               id = 1;

@@ -80,8 +80,6 @@ def cache_line(cid, c):
         flags["cache_line_size"] = str(c["cacheLineSize"])
     if c["flushSkip"]:
         flags["flush_skip"] = "yes"
-    if c["ioClasses"] is not None and c["ioClassFileInConf"]:
-        flags["ioclass_file"] = c["ioClassFile"]
     extra = ",".join(f"{k}={flags[k]}" for k in sorted(flags))
     line = f"{cid}\t{c['device']}\t{c['mode']}"
     return line + (f"\t{extra}" if extra else "")

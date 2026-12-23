@@ -49,7 +49,7 @@ Originally part of [lhns/ceph-nix](https://github.com/lhns/ceph-nix), which now 
 ## The module
 
 `services.opencas.caches` maps a cache id to `device`, `mode`, `cacheLineSize`, `flushSkip`, `cleaningAlru`, `extraFlags`, `ioClasses`,
-`lazyStartup`, `ioClassFile`, `ioClassFileInConf` and `cores`. LVM is taught about `/dev/cas*` devices and the raw devices are hidden from it, and a shutdown with active
+`lazyStartup`, `ioClassFile` and `cores`. LVM is taught about `/dev/cas*` devices and the raw devices are hidden from it, and a shutdown with active
 LVs on a cas device does not leave the cache dirty. `initializeBlankCaches` creates a cache once on a device without any
 signature (a marker in `/var/lib/opencas` prevents ever formatting it again); without it, create the cache once with
 `casctl init`. Devices must be `/dev/disk/by-id` or `by-path` links.
@@ -64,8 +64,9 @@ signature (a marker in `/var/lib/opencas` prevents ever formatting it again); wi
   (per core, default from the cache's `lazyStartup`) writes `lazy_startup=true`: boot does not wait for a missing
   device and the cache and the other cores come up. `seqCutoff = { policy; thresholdKiB; promotionCount; }` is set by
   `opencas-apply` after every boot and switch on attached cores.
-- `ioClassFile` (default `/etc/opencas/ioclass-config-<id>.csv`) names the CSV; `ioClassFileInConf = false` leaves
-  `ioclass_file=` out of `opencas.conf` (the file is still loaded by `opencas-apply`).
+- `ioClassFile` (default `/etc/opencas/ioclass-config-<id>.csv`) names the CSV. `opencas.conf` never names it:
+  `opencas-apply.service` loads it after `open-cas.service` at boot and on every relevant switch (the classes also
+  persist in the cache metadata). After a manual `casctl init` mid-run, `systemctl restart opencas-apply` loads them.
 - `lvm.scanLvs` (default false) and `lvm.useDevicesFile` (default true) set `devices/scan_lvs` and
   `devices/use_devicesfile`. LVM owns `/etc/lvm/devices/system.devices`; the module never writes it.
 - `shutdownWaitFor` (default `ceph-*@*.service`, `shutdownWaitTimeout` 600 s): `After=ceph.target` alone is not enough,
@@ -76,7 +77,6 @@ signature (a marker in `/var/lib/opencas` prevents ever formatting it again); wi
 - `shutdownAfter` (default `[ "ceph.target" ]`): units stopped before the caches at shutdown. `open-cas-shutdown.service`
   runs after them, deactivates every VG that has a PV on a cas device and then `casctl stop`. Add any other consumer of
   a cas device.
-- `applyOnSwitch` (default true), see below.
 
 ### Boot and a missing cache
 
@@ -116,7 +116,7 @@ running cache:
 - Boot only ever loads (`casctl settle` calls `casadm --start-cache --load`). A cache is initialized
   (`--start-cache --force`) only by `opencas-init.service` (`initializeBlankCaches`, default off) on a device that is not a
   cache, has no signature and has no marker in `/var/lib/opencas/initialized`, or manually with `casctl init`.
-- `opencas-apply.service` is restarted by a switch that changes `opencas.conf` or an IO class file. It re-applies IO
+- `opencas-apply.service` (always defined) is restarted by a switch that changes `opencas.conf` or an IO class file. It re-applies IO
   classes, cleaning and promotion policy and the flush-skip switch to caches that are running (`casadm --io-class
   --load-config`, `--set-param`), and skips caches that are not up. It runs after `open-cas.service` at boot as well,
   since loading a cache does not re-read the CSV.
