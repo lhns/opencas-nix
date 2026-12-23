@@ -59,13 +59,14 @@
               python3 -B -m unittest discover -v -s nix/tests/opencas-config
               touch $out
             '';
-        # Supported kernels (5.10 to 7.0): the default one is also covered by the VM test.
+        # The fork's configure decides which kernels build; the default one is also covered by the VM test.
         open-cas-kmod-lts = ocKernels.linux_6_12.open-cas;
         open-cas-kmod-latest = ocKernels.linux_6_18.open-cas;
         open-cas-kmod-5_10 = ocKernels.linux_5_10.open-cas;
         open-cas-kmod-5_15 = ocKernels.linux_5_15.open-cas;
         open-cas-kmod-6_1 = ocKernels.linux_6_1.open-cas;
         open-cas-kmod-6_6 = ocKernels.linux_6_6.open-cas;
+        open-cas-kmod-7_3 = ocKernels.linux_7_3.open-cas;
         formatting =
           pkgs.runCommand "formatting"
             {

@@ -740,8 +740,8 @@ in
       default = config.boot.kernelPackages.open-cas;
       defaultText = lib.literalExpression "config.boot.kernelPackages.open-cas";
       description = ''
-        Kernel module package. Defaults to the one built for `boot.kernelPackages`, which is
-        marked broken for kernels outside what this Open CAS release supports (5.10 to 7.0).
+        Kernel module package. Defaults to the one built for `boot.kernelPackages`. The build fails
+        at configure on a kernel whose APIs the fork does not know.
       '';
     };
 
@@ -874,39 +874,30 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    assertions = [
-      {
-        assertion = !(cfg.kernelPackage.meta.broken or false);
-        message = ''
-          services.opencas.kernelPackage (Open CAS kernel module for Linux ${config.boot.kernelPackages.kernel.version})
-          is outside the supported kernel range (5.10 to 7.0). Set boot.kernelPackages to a kernel in that
-          range, e.g. pkgs.linuxKernel.packages.linux_6_18.
-        '';
-      }
-    ]
-    ++ lib.mapAttrsToList (id: c: {
-      assertion = c.cleaningAlru == null || (c.extraFlags.cleaning_policy or null) == "alru";
-      message = "services.opencas.caches.${id}: cleaningAlru needs extraFlags.cleaning_policy = \"alru\"";
-    }) cfg.caches
-    ++ lib.mapAttrsToList (id: c: {
-      assertion = lib.unique (map (core: core.id) (coresOf c)) == map (core: core.id) (coresOf c);
-      message = "services.opencas.caches.${id}: core ids must be unique (cores without id take their list position)";
-    }) cfg.caches
-    ++ lib.mapAttrsToList (id: c: {
-      assertion = lib.hasPrefix "/etc/" (ioClassPath id c);
-      message = "services.opencas.caches.${id}.ioClassFile must be under /etc";
-    }) cfg.caches
-    ++ lib.mapAttrsToList (id: c: {
-      assertion = !(c.extraFlags ? flush_skip);
-      message = "services.opencas.caches.${id}: use the flushSkip option instead of extraFlags.flush_skip";
-    }) cfg.caches
-    ++ lib.optional overrideEnabled {
-      assertion =
-        lib.hasPrefix "/" overrideFile
-        && !(lib.hasPrefix "/etc/" overrideFile)
-        && !(lib.hasPrefix "/nix/store/" overrideFile);
-      message = "services.opencas.runtimeOverrideFile must be an absolute path outside /etc and /nix/store";
-    };
+    assertions =
+      lib.mapAttrsToList (id: c: {
+        assertion = c.cleaningAlru == null || (c.extraFlags.cleaning_policy or null) == "alru";
+        message = "services.opencas.caches.${id}: cleaningAlru needs extraFlags.cleaning_policy = \"alru\"";
+      }) cfg.caches
+      ++ lib.mapAttrsToList (id: c: {
+        assertion = lib.unique (map (core: core.id) (coresOf c)) == map (core: core.id) (coresOf c);
+        message = "services.opencas.caches.${id}: core ids must be unique (cores without id take their list position)";
+      }) cfg.caches
+      ++ lib.mapAttrsToList (id: c: {
+        assertion = lib.hasPrefix "/etc/" (ioClassPath id c);
+        message = "services.opencas.caches.${id}.ioClassFile must be under /etc";
+      }) cfg.caches
+      ++ lib.mapAttrsToList (id: c: {
+        assertion = !(c.extraFlags ? flush_skip);
+        message = "services.opencas.caches.${id}: use the flushSkip option instead of extraFlags.flush_skip";
+      }) cfg.caches
+      ++ lib.optional overrideEnabled {
+        assertion =
+          lib.hasPrefix "/" overrideFile
+          && !(lib.hasPrefix "/etc/" overrideFile)
+          && !(lib.hasPrefix "/nix/store/" overrideFile);
+        message = "services.opencas.runtimeOverrideFile must be an absolute path outside /etc and /nix/store";
+      };
 
     boot.extraModulePackages = [ cfg.kernelPackage ];
     boot.kernelModules = [ "cas_cache" ];
