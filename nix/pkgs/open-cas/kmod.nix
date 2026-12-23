@@ -13,7 +13,7 @@
   src,
 }:
 let
-  common = import ./common.nix;
+  common = import ./common.nix { inherit src; };
 in
 stdenv.mkDerivation {
   pname = "open-cas-kmod";

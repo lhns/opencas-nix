@@ -13,7 +13,7 @@
   modprobePath ? "/run/current-system/sw/bin/modprobe",
 }:
 let
-  common = import ./common.nix;
+  common = import ./common.nix { inherit src; };
 in
 stdenv.mkDerivation {
   pname = "open-cas";

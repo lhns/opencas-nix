@@ -2,9 +2,9 @@
 
 [Open CAS](https://github.com/lhns/open-cas-linux) block caching for NixOS: the kernel module, `casadm`/`casctl`, udev
 rules and units, and a NixOS module that generates `/etc/opencas/opencas.conf` from options. It builds the
-[lhns fork](https://github.com/lhns/open-cas-linux), which adds a per-IO-class cache mode, flush skipping and bio coalescing (tag `v26.03.3+mode.10`), pinned as the
-`open-cas-src` input. `casadm -V` and the module report `26.03.3.1062.release`, the version the fork's DKMS build of that tag
-reports (the build number is recorded in `nix/pkgs/open-cas/common.nix`; CI recomputes it from the tag). Decisions are in [`docs/adr/`](docs/adr).
+[lhns fork](https://github.com/lhns/open-cas-linux), which adds a per-IO-class cache mode, always-on flush skipping and bio coalescing (`v26.03.3+mode.11`, commit `4736795b`), pinned as the
+`open-cas-src` input. `casadm -V` and the module report `26.03.3.<n>.release`, where `<n>` is the commit count of the pinned
+rev (the input's `revCount`, which is also what the fork's own version script derives). Decisions are in [`docs/adr/`](docs/adr).
 
 Originally part of [lhns/ceph-nix](https://github.com/lhns/ceph-nix), which now consumes it as a flake input.
 
@@ -48,7 +48,7 @@ Originally part of [lhns/ceph-nix](https://github.com/lhns/ceph-nix), which now 
 
 ## The module
 
-`services.opencas.caches` maps a cache id to `device`, `mode`, `cacheLineSize`, `flushSkip`, `cleaningAlru`, `extraFlags`, `ioClasses`,
+`services.opencas.caches` maps a cache id to `device`, `mode`, `cacheLineSize`, `cleaningAlru`, `extraFlags`, `ioClasses`,
 `lazyStartup`, `ioClassFile` and `cores`. LVM is taught about `/dev/cas*` devices and the raw devices are hidden from it, and a shutdown with active
 LVs on a cas device does not leave the cache dirty. `initializeBlankCaches` creates a cache once on a device without any
 signature (a marker in `/var/lib/opencas` prevents ever formatting it again); without it, create the cache once with
@@ -56,9 +56,8 @@ signature (a marker in `/var/lib/opencas` prevents ever formatting it again); wi
 
 - `ioClasses[].cacheMode` writes the fork's 5th CSV column (per-IO-class cache mode); the column is only emitted when a
   class sets it.
-- `flushSkip = true` writes `flush_skip=yes` into the cache's extra fields. The fork's `opencas.py` applies it
-  (`casadm --set-param --name flush-skip --enabled yes`) after every cache start or load, because the module keeps the
-  switch in RAM only. Bio coalescing and queue plugging are always on and have no option.
+- Flush skipping (no flush to cores that received no write since their last flush), bio coalescing and queue plugging are
+  always on in the fork and have no option.
 - `cores` entries are a device path or `{ id; device; lazyStartup; seqCutoff }`. Without `id` a core takes its list
   position from 1; ids may have gaps (IO class rules name them) and must be unique per cache. `lazyStartup`
   (per core, default from the cache's `lazyStartup`) writes `lazy_startup=true`: boot does not wait for a missing
@@ -117,7 +116,7 @@ running cache:
   (`--start-cache --force`) only by `opencas-init.service` (`initializeBlankCaches`, default off) on a device that is not a
   cache, has no signature and has no marker in `/var/lib/opencas/initialized`, or manually with `casctl init`.
 - `opencas-apply.service` (always defined) is restarted by a switch that changes `opencas.conf` or an IO class file. It re-applies IO
-  classes, cleaning and promotion policy and the flush-skip switch to caches that are running (`casadm --io-class
+  classes, cleaning and promotion policy and the ALRU and seq-cutoff parameters to caches that are running (`casadm --io-class
   --load-config`, `--set-param`), and skips caches that are not up. It runs after `open-cas.service` at boot as well,
   since loading a cache does not re-read the CSV.
   The IO class file is loaded on a dirty cache too, also when it takes a class out of write-back: OCF keeps dirty data
@@ -132,9 +131,9 @@ running cache:
   (`casadm --set-cache-mode`, which flushes for write-back to write-through) and plan a reboot for the rest. A new
   userspace package or kernel module also needs a reboot; a casadm of another version than the loaded module may not work.
 
-The VM test switches to a specialisation with other IO class modes and flush skipping off and back, and asserts that
+The VM test switches to a specialisation with other IO class modes and back, and asserts that
 the cache row and the invocation ids of the Open CAS units are unchanged, the dirty block count is unchanged, the data
-reads back, and the new IO class modes and flush-skip value are applied. It also switches back to classes that leave write-back while the cache is dirty: the unit succeeds, the new modes are loaded, the data reads back unchanged and a flush leaves no dirty blocks.
+reads back, and the new IO class modes are applied. It also switches back to classes that leave write-back while the cache is dirty: the unit succeeds, the new modes are loaded, the data reads back unchanged and a flush leaves no dirty blocks.
 
 ### Runtime override
 

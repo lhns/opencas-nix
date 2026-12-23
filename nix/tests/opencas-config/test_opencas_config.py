@@ -34,7 +34,6 @@ def make_declared(override_file=None):
                 "device": CACHE1,
                 "mode": "wb",
                 "cacheLineSize": None,
-                "flushSkip": True,
                 "cleaningAlru": None,
                 "extraFlags": {"cleaning_policy": "alru"},
                 "ioClasses": [
@@ -50,7 +49,6 @@ def make_declared(override_file=None):
                 "device": CACHE10,
                 "mode": "wt",
                 "cacheLineSize": 16,
-                "flushSkip": False,
                 "cleaningAlru": None,
                 "extraFlags": {"promotion_policy": "nhit", "cleaning_policy": "alru"},
                 "ioClasses": [
@@ -65,7 +63,6 @@ def make_declared(override_file=None):
                 "device": BY_ID + "nvme-C2",
                 "mode": "pt",
                 "cacheLineSize": None,
-                "flushSkip": False,
                 "cleaningAlru": None,
                 "extraFlags": {},
                 "ioClasses": None,
@@ -82,7 +79,7 @@ EXPECTED_CONF = (
     "version=19.3.0\n"
     "# Generated from services.opencas.caches\n"
     "[caches]\n"
-    "1\t/dev/disk/by-id/nvme-C1\twb\tcleaning_policy=alru,flush_skip=yes\n"
+    "1\t/dev/disk/by-id/nvme-C1\twb\tcleaning_policy=alru\n"
     "10\t/dev/disk/by-id/nvme-C10\twt\tcache_line_size=16,cleaning_policy=alru,promotion_policy=nhit\n"
     "2\t/dev/disk/by-id/nvme-C2\tpt\n"
     "\n"

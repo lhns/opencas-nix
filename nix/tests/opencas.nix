@@ -3,6 +3,9 @@
 # configuration with other IO class modes must leave the running cache, its dirty data and units alone.
 { pkgs, self }:
 
+let
+  inherit (import ../pkgs/open-cas/common.nix { src = self.inputs.open-cas-src; }) casVersion;
+in
 pkgs.testers.runNixOSTest {
   name = "opencas";
   node.pkgsReadOnly = false; # the module adds the overlay itself
@@ -37,7 +40,6 @@ pkgs.testers.runNixOSTest {
         caches."1" = {
           device = "/dev/disk/by-id/virtio-OCCACHE";
           mode = "wb";
-          flushSkip = true;
           extraFlags.cleaning_policy = "alru";
           # non-default values; the staleness time of an hour keeps dirty data in place for the test
           cleaningAlru = {
@@ -80,10 +82,9 @@ pkgs.testers.runNixOSTest {
           ];
         };
       };
-      # Same cache, but class 10 writes back and flush skipping is off.
+      # Same cache, but class 10 writes back.
       specialisation.changed.configuration = {
         services.opencas.caches."1" = {
-          flushSkip = lib.mkForce false;
           ioClasses = lib.mkForce [
             {
               id = 1;
@@ -153,8 +154,8 @@ pkgs.testers.runNixOSTest {
         check_seq_cutoff()
 
     with subtest("casadm and the module report the fork tag's build number"):
-        machine.succeed("casadm -V -o csv | grep -F '${(import ../pkgs/open-cas/common.nix).casVersion}'")
-        machine.succeed("grep -Fx '${(import ../pkgs/open-cas/common.nix).casVersion}' /sys/module/cas_cache/version")
+        machine.succeed("casadm -V -o csv | grep -F '${casVersion}'")
+        machine.succeed("grep -Fx '${casVersion}' /sys/module/cas_cache/version")
         print("cas_cache srcversion:", machine.succeed("cat /sys/module/cas_cache/srcversion").strip())
 
     with subtest("cache is created from the config"):
@@ -165,11 +166,10 @@ pkgs.testers.runNixOSTest {
         machine.succeed("grep -q cas_cache /proc/modules")
 
     with subtest("effective per-core cache mode"):
-        # cache row: wb with the * marker for per-class overrides. Since mode.7 (fork #34) the core
-        # row lists the set of modes its IO can get: wt from core_id:eq:1, wb for IO that another
-        # class (e.g. `metadata`) wins.
-        machine.succeed("casadm -L -o csv | grep -E '^cache,1,.*,wb\*'")
-        machine.succeed("casadm -L -o csv | grep -E '^core,1,.*,Active,wt/wb\*'")
+        # casadm -L shows the plain cache mode and no per-core mode ("-"); the per-class modes are in
+        # the IO class list.
+        machine.succeed("casadm -L -o csv | grep -E '^cache,1,.*,wb(,|$)'")
+        machine.succeed("casadm -L -o csv | grep -E '^core,1,.*,Active,-(,|$)'")
 
     with subtest("IO class CSV has the mode column"):
         csv = machine.succeed("casadm --io-class --list --cache-id 1 --output-format csv")
@@ -207,9 +207,9 @@ pkgs.testers.runNixOSTest {
     with subtest("ALRU parameters are applied after the policy"):
         check_alru()
 
-    with subtest("flush skipping is applied from the config"):
-        machine.succeed("grep -F 'flush_skip=yes' /etc/opencas/opencas.conf")
-        machine.succeed("casadm --get-param --name flush-skip --cache-id 1 --output-format csv | grep -iE ',yes$'")
+    with subtest("flush skipping is always on"):
+        machine.fail("grep -F flush_skip /etc/opencas/opencas.conf")
+        machine.succeed("casadm -P -i 1 | grep -F 'Flush skip statistics'")
 
     def cache_invariants():
         invocations = machine.succeed("systemctl show -p InvocationID open-cas.service opencas-init.service")
@@ -232,8 +232,6 @@ pkgs.testers.runNixOSTest {
         print(out)
         assert cache_invariants() == pinned, "switch restarted a unit or changed the cache"
         assert io_class_modes()["10"] == "wb", io_class_modes()
-        machine.succeed("casadm --get-param --name flush-skip --cache-id 1 --output-format csv | grep -iE ',no$'")
-        machine.fail("grep -F flush_skip /etc/opencas/opencas.conf")
 
     with subtest("a switch loads classes that leave write-back on a dirty cache"):
         # class 10 writes back now, so this stays dirty on the cache (ALRU staleness one hour)
@@ -248,7 +246,6 @@ pkgs.testers.runNixOSTest {
         assert cache_invariants() == pinned, "switch restarted a unit or changed the cache"
         assert io_class_modes()["10"] == "wt", io_class_modes()
         assert dirty_blocks() <= dirty, (dirty, dirty_blocks())
-        machine.succeed("casadm --get-param --name flush-skip --cache-id 1 --output-format csv | grep -iE ',yes$'")
         want = machine.succeed("md5sum < /tmp/dirty | cut -d' ' -f1").strip()
         sum_ = machine.succeed("dd if=/dev/cas1-1 bs=1M skip=128 count=32 iflag=direct | md5sum | cut -d' ' -f1").strip()
         assert sum_ == want, (sum_, want)

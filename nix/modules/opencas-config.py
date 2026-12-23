@@ -78,8 +78,6 @@ def cache_line(cid, c):
     flags = dict(c["extraFlags"])
     if c["cacheLineSize"] is not None:
         flags["cache_line_size"] = str(c["cacheLineSize"])
-    if c["flushSkip"]:
-        flags["flush_skip"] = "yes"
     extra = ",".join(f"{k}={flags[k]}" for k in sorted(flags))
     line = f"{cid}\t{c['device']}\t{c['mode']}"
     return line + (f"\t{extra}" if extra else "")
