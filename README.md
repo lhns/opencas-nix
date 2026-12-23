@@ -120,9 +120,10 @@ running cache:
   classes, cleaning and promotion policy and the flush-skip switch to caches that are running (`casadm --io-class
   --load-config`, `--set-param`), and skips caches that are not up. It runs after `open-cas.service` at boot as well,
   since loading a cache does not re-read the CSV.
-  Write-back guard: if the new CSV takes a class out of `wb` (an explicit mode, or the cache mode it inherits) while the
-  cache has dirty data, that cache's CSV is not loaded, `opencas-apply` logs "Flush first (casadm -F -i <id>), then switch
-  again" and fails (other caches and settings are still applied). Flush, then switch again or restart the unit.
+  The IO class file is loaded on a dirty cache too, also when it takes a class out of write-back: OCF keeps dirty data
+  safe in every cache mode (the cleaner flushes it whatever the class, write-through writes keep dirty sectors dirty,
+  pass-through reads and write-invalidate writes clean dirty lines first), as `casadm --set-cache-mode` out of write-back
+  does without a flush.
 - `cleaningAlru` (per cache, needs `extraFlags.cleaning_policy = "alru"`) sets the ALRU parameters
   (`--set-param --name cleaning-alru`) after every boot and switch, because a cache load does not keep them. They are set
   after the policy: OCF resets the parameters to their defaults when the policy changes, and setting the policy that is
@@ -133,7 +134,7 @@ running cache:
 
 The VM test switches to a specialisation with other IO class modes and flush skipping off and back, and asserts that
 the cache row and the invocation ids of the Open CAS units are unchanged, the dirty block count is unchanged, the data
-reads back, and the new IO class modes and flush-skip value are applied.
+reads back, and the new IO class modes and flush-skip value are applied. It also switches back to classes that leave write-back while the cache is dirty: the unit succeeds, the new modes are loaded, the data reads back unchanged and a flush leaves no dirty blocks.
 
 ### Runtime override
 

@@ -417,9 +417,10 @@ let
   # Re-applies the settings that are not part of the cache metadata, or that may have changed in
   # opencas.conf, to caches that are already running: IO classes, cleaning and promotion policy,
   # ALRU and seq-cutoff parameters, the flush-skip switch. It is the one loader of IO class files
-  # (opencas.conf never names them). A cache whose IO class file would take a class out of
-  # write-back while it is dirty keeps its classes (the unit fails). Never starts, stops or
-  # formats anything; skips caches that are not up.
+  # (opencas.conf never names them). Never starts, stops or formats anything; skips caches that are
+  # not up. A class leaving write-back needs no guard on a dirty cache: OCF keeps dirty data safe in
+  # every mode (the cleaner flushes it, write-through keeps dirty sectors dirty, pass-through and
+  # write-invalidate clean dirty lines before bypassing).
   applyScript = pkgs.writeScript "opencas-apply" ''
     #!${pkgs.python3}/bin/python3
     import json
@@ -434,61 +435,6 @@ let
     SEQ = DATA["seq"]
     IOCLASS = DATA["ioclass"]
     casadm = opencas.casadm
-
-
-    def csv_rows(out):
-        return [line.split(",") for line in out.strip().splitlines()]
-
-
-    def live_cache_mode(cache_id):
-        out = casadm.list_caches().stdout
-        for row in csv_rows(out):
-            if row[0] == "cache" and int(row[1]) == cache_id:
-                return row[4].rstrip("*")
-        raise Exception(f"cache {cache_id} not listed")
-
-
-    def dirty_blocks(cache_id):
-        out = casadm.run_cmd([casadm.casadm_path, "--stats", "--cache-id", str(cache_id),
-                              "--filter", "usage", "--output-format", "csv"]).stdout
-        header, values = csv_rows(out)[:2]
-        idx = next(i for i, h in enumerate(header) if h.lower().startswith("dirty [") and "block" in h.lower())
-        return int(values[idx])
-
-
-    def live_class_modes(cache_id):
-        out = casadm.run_cmd([casadm.casadm_path, "--io-class", "--list", "--cache-id", str(cache_id),
-                              "--output-format", "csv"]).stdout
-        rows = csv_rows(out)
-        has_mode = rows[0][-1].strip().lower() == "cache mode"
-        return {int(r[0]): (r[-1].strip() if has_mode and len(r) > 4 else "") for r in rows[1:]}
-
-
-    def new_class_modes(path):
-        lines = open(path).read().strip().splitlines()
-        has_mode = lines[0].split(",")[-1].strip().lower() == "cache mode"
-        modes = {}
-        for line in lines[1:]:
-            r = line.split(",")
-            modes[int(r[0])] = r[4].strip() if has_mode and len(r) > 4 else ""
-        return modes
-
-
-    def leaving_wb(cache, path):
-        """Classes that write back now and would not after loading the new CSV."""
-        if path is None:
-            return []
-        cache_mode = live_cache_mode(cache.cache_id)
-        old = live_class_modes(cache.cache_id)
-        new = new_class_modes(path)
-        inherit = ("", "-")
-
-        def effective(mode):
-            return cache_mode if mode in inherit else mode
-
-        fallback = effective(new.get(0, ""))
-        return [i for i, m in sorted(old.items())
-                if effective(m) == "wb" and effective(new.get(i, fallback)) != "wb"]
 
 
     def rejection():
@@ -522,15 +468,7 @@ let
             print(f"opencas-apply: cache {cid} is not running, skipped")
             continue
         try:
-            load_classes = True
             ioclass_file = None if skip_classes else IOCLASS.get(str(cid))
-            leaving = leaving_wb(cache, ioclass_file)
-            if leaving and dirty_blocks(cid) > 0:
-                print(f"opencas-apply: ERROR: cache {cid}: IO class(es) {leaving} would leave write-back "
-                      f"while the cache holds dirty data; the IO class file was not loaded. "
-                      f"Flush first (casadm -F -i {cid}), then switch again.", file=sys.stderr)
-                failed = True
-                load_classes = False
             # The policy first: changing it resets the ALRU parameters to their defaults (setting
             # the policy that is already active is a no-op), so the parameters come after it.
             if "cleaning_policy" in cache.params:
@@ -539,7 +477,7 @@ let
                 casadm.set_param("cleaning-alru", cache_id=cid, **{name: value})
             if "promotion_policy" in cache.params:
                 casadm.set_param("promotion", cache_id=cid, policy=cache.params["promotion_policy"])
-            if load_classes and ioclass_file is not None:
+            if ioclass_file is not None:
                 casadm.io_class_load_config(cache_id=cid, ioclass_file=ioclass_file)
             for core_id, params in SEQ.get(str(cid), {}).items():
                 core = cache.cores.get(int(core_id))
