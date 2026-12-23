@@ -13,7 +13,7 @@ Originally part of [lhns/ceph-nix](https://github.com/lhns/ceph-nix), which now 
 - `overlays.default`: `pkgs.open-cas` (userspace) and `open-cas` in every `linuxPackages` set (kernel module).
 - `packages.{open-cas, open-cas-kmod, default}`: userspace and the module for the default kernel.
 - `nixosModules.{opencas, default}`: `services.opencas`; the module adds the overlay itself.
-- `checks`: `opencas`, `override` and `missing-cache` (VM tests), `opencas-config-unit`, `open-cas-kmod-*` (5.10, 5.15, 6.1, 6.6, 6.12, 6.18), `formatting`.
+- `checks`: `opencas`, `override` and `missing-cache` (VM tests), `opencas-config-unit`, `open-cas-kmod-*` (5.10, 5.15, 6.1, 6.6, 6.12, 6.18, 7.3), `formatting`.
 
 ## Usage
 
@@ -213,10 +213,10 @@ boot (or with `casadm`), removed ones are detached with `casadm -R` first, then 
 
 ### Kernels
 
-The kernel module is built for `boot.kernelPackages` and an assertion rejects kernels outside what this Open CAS release
-supports (5.10 to 7.0, and nixpkgs does not ship 7.0 on its own, so effectively 5.10 to 6.18). The nixpkgs 26.05 default
-kernel is 6.18, which is in range. CI builds the module for 5.10, 5.15, 6.1, 6.6, 6.12 and 6.18; the VM test runs on the
-default kernel. nixpkgs `linux_latest` (7.3) does not build: `classifier.c` fails to compile on 7.x. The fork's mode
+The kernel module is built for `boot.kernelPackages`. There is no hand-kept kernel range: the fork's `configure` compiles
+probe modules for the kernel APIs it uses and the build fails there ("Following steps failed while preparing config")
+naming each API it does not know. The nixpkgs 26.05 default kernel is 6.18. CI builds the module for 5.10, 5.15, 6.1, 6.6,
+6.12, 6.18 and 7.3 (the newest nixpkgs ships); the VM test runs on the default kernel. The fork's mode
 changes were validated on el9 5.14.0-583/-722/-763 (RHEL kernels) and, for `v26.03.3+mode.7`, on nixpkgs `linux_6_18`
 (6.18.59 at the locked nixpkgs, its own config) with the module this flake builds, in the fork's stress rows on a lab VM;
 nothing from this repo has run on real hardware.
