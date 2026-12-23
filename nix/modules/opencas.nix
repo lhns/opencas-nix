@@ -200,14 +200,11 @@ let
         type = lib.types.nullOr lib.types.path;
         default = null;
         example = "/etc/opencas/ioclass-config-ceph-1.csv";
-        description = "File name of the IO class CSV under /etc; null is /etc/opencas/ioclass-config-<cache id>.csv.";
-      };
-      ioClassFileInConf = lib.mkOption {
-        type = lib.types.bool;
-        default = true;
         description = ''
-          Write `ioclass_file=` into opencas.conf. When false the conf has no such field (as
-          with an externally managed CSV); `opencas-apply.service` still loads the file.
+          File name of the IO class CSV under /etc; null is /etc/opencas/ioclass-config-<cache id>.csv.
+          opencas.conf never names it: `opencas-apply.service` loads it after `open-cas.service` at
+          boot and on every relevant switch. After a manual `casctl init` mid-run, restart
+          `opencas-apply.service` to load the classes.
         '';
       };
       cores = lib.mkOption {
@@ -268,7 +265,6 @@ let
       flushSkip
       extraFlags
       lazyStartup
-      ioClassFileInConf
       ;
     cleaningAlru = if c.cleaningAlru == null then null else nonNull c.cleaningAlru;
     ioClasses =
@@ -420,9 +416,10 @@ let
 
   # Re-applies the settings that are not part of the cache metadata, or that may have changed in
   # opencas.conf, to caches that are already running: IO classes, cleaning and promotion policy,
-  # ALRU and seq-cutoff parameters, the flush-skip switch. A cache whose IO class file would take
-  # a class out of write-back while it is dirty keeps its classes (the unit fails). Never starts,
-  # stops or formats anything; skips caches that are not up.
+  # ALRU and seq-cutoff parameters, the flush-skip switch. It is the one loader of IO class files
+  # (opencas.conf never names them). A cache whose IO class file would take a class out of
+  # write-back while it is dirty keeps its classes (the unit fails). Never starts, stops or
+  # formats anything; skips caches that are not up.
   applyScript = pkgs.writeScript "opencas-apply" ''
     #!${pkgs.python3}/bin/python3
     import json
@@ -725,6 +722,13 @@ let
   '';
 in
 {
+  imports = [
+    (lib.mkRemovedOptionModule [ "services" "opencas" "applyOnSwitch" ] ''
+      opencas-apply.service now always runs: it is the only loader of IO class files, ALRU,
+      seq-cutoff and policies on running caches. Remove the option.
+    '')
+  ];
+
   options.services.opencas = {
     enable = lib.mkEnableOption "Open CAS block device caching";
 
@@ -770,20 +774,6 @@ in
         A cache is formatted at most once: `blkid -p` must find no signature, and the unit records
         /var/lib/opencas/initialized/<cache id>. If that marker exists and the cache does not load,
         the unit fails with an error instead of formatting again (remove the marker to allow it).
-      '';
-    };
-
-    applyOnSwitch = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = ''
-        Run `opencas-apply.service` after boot and on every `nixos-rebuild switch` that changes the
-        Open CAS configuration. It re-applies IO classes, cleaning and promotion policy and the
-        flush-skip switch to running caches (`casadm --io-class --load-config`, `--set-param`).
-        A cache that would leave write-back through the new IO classes while dirty keeps its
-        classes and the unit fails.
-        It never starts, stops, formats or detaches a cache, and does not change the cache mode,
-        cache line size or cores of a running cache.
       '';
     };
 
@@ -1008,7 +998,7 @@ in
       ];
     };
 
-    # Not gated by applyOnSwitch: the caches load from this render at boot. A rejected override
+    # The caches load from this render at boot. A rejected override
     # fails this unit (and opencas-apply) but the base is rendered, so boot goes on.
     systemd.services.opencas-render = lib.mkIf overrideEnabled {
       description = "Render the Open CAS config (declared plus runtime override)";
@@ -1032,7 +1022,7 @@ in
       };
     };
 
-    systemd.services.opencas-apply = lib.mkIf cfg.applyOnSwitch {
+    systemd.services.opencas-apply = {
       description = "Apply the Open CAS runtime settings to running caches";
       unitConfig.DefaultDependencies = false;
       after = [ "open-cas.service" ] ++ renderUnit;

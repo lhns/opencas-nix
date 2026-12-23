@@ -43,7 +43,6 @@ def make_declared(override_file=None):
                 ],
                 "lazyStartup": False,
                 "ioClassFile": "/etc/opencas/ioclass-config-ceph-1.csv",
-                "ioClassFileInConf": False,
                 "cores": [core(1, "core-a"), core(5, "core-gone", True)],
             },
             # sorts before "2" as a string; exercises every cache line flag
@@ -60,7 +59,6 @@ def make_declared(override_file=None):
                 ],
                 "lazyStartup": True,
                 "ioClassFile": "/etc/opencas/ioclass-config-10.csv",
-                "ioClassFileInConf": True,
                 "cores": [core(1, "core-b"), core(2, "core-c", False)],
             },
             "2": {
@@ -73,7 +71,6 @@ def make_declared(override_file=None):
                 "ioClasses": None,
                 "lazyStartup": False,
                 "ioClassFile": "/etc/opencas/ioclass-config-2.csv",
-                "ioClassFileInConf": True,
                 "cores": [],
             },
         },
@@ -86,8 +83,7 @@ EXPECTED_CONF = (
     "# Generated from services.opencas.caches\n"
     "[caches]\n"
     "1\t/dev/disk/by-id/nvme-C1\twb\tcleaning_policy=alru,flush_skip=yes\n"
-    "10\t/dev/disk/by-id/nvme-C10\twt\tcache_line_size=16,cleaning_policy=alru,"
-    "ioclass_file=/etc/opencas/ioclass-config-10.csv,promotion_policy=nhit\n"
+    "10\t/dev/disk/by-id/nvme-C10\twt\tcache_line_size=16,cleaning_policy=alru,promotion_policy=nhit\n"
     "2\t/dev/disk/by-id/nvme-C2\tpt\n"
     "\n"
     "[cores]\n"
