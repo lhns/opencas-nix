@@ -13,7 +13,7 @@ import re
 import shutil
 import sys
 import uuid
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 try:
     import fcntl

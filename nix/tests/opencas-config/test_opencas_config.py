@@ -1,6 +1,5 @@
 """Unit tests of nix/modules/opencas-config.py; run with `python3 -m unittest discover -s nix/tests/opencas-config`."""
 import contextlib
-import copy
 import importlib.util
 import io
 import json
