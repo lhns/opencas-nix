@@ -4,8 +4,9 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
 
   # The fork adds a per-IO-class cache mode, flush skipping and bio coalescing; OCF is a submodule.
+  # v26.03.3+mode.11 plus the style review (lhns/open-cas-linux#43, ocf lhns/ocf#23): same behaviour, build 2884.
   inputs.open-cas-src = {
-    url = "git+https://github.com/lhns/open-cas-linux?ref=refs/tags/v26.03.3%2Bmode.11&submodules=1";
+    url = "git+https://github.com/lhns/open-cas-linux?ref=lhns/mode&rev=095e2f4b873cbb13de183793824222d1de174fef&submodules=1";
     flake = false;
   };
 
